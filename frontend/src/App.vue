@@ -1,26 +1,43 @@
 <script setup lang="ts">
-import { computed, ref, useTemplateRef } from 'vue'
-import { BookOpen, RefreshCw, X } from '@lucide/vue'
+import { computed, onMounted, onUnmounted, ref, useTemplateRef } from 'vue'
+import { BookOpen, RefreshCw, SlidersHorizontal, LayoutDashboard, X } from '@lucide/vue'
 import { useReport } from './report'
 import { usePortfolio } from './portfolio'
 import { buildDecision, market } from './conditions'
 import PulsePanel from './PulsePanel.vue'
 import FundList from './FundList.vue'
 import FundDetail from './FundDetail.vue'
-import HoldingModal from './HoldingModal.vue'
+import HoldingsPage from './HoldingsPage.vue'
 
 const { data, now, current, select, expired, loading, error, refresh } = useReport()
-const { overrides, hasOverrides, save, reset } = usePortfolio()
+const { overrides, logs, hasOverrides, save, recordTrade, undoLog, clearLogs, reset } = usePortfolio()
 const overview = computed(() => market(data.value?.pulse, now.value, error.value))
 const rows = computed(() => data.value?.funds.map(f => buildDecision(f, overview.value, overrides.value)) ?? [])
 const chosen = computed(() => rows.value.find(row => row.fund.code === current.value?.code) ?? rows.value[0])
 const guide = useTemplateRef<HTMLDialogElement>('guide')
 const detail = useTemplateRef<HTMLElement>('detail')
-const editorOpen = ref(false)
+
+const page = ref<'dashboard' | 'holdings'>(window.location.hash === '#holdings' ? 'holdings' : 'dashboard')
+
+function setPage(target: 'dashboard' | 'holdings') {
+  page.value = target
+  const nextHash = target === 'holdings' ? '#holdings' : ''
+  if (window.location.hash !== nextHash) {
+    history.replaceState(null, '', nextHash || window.location.pathname + window.location.search)
+  }
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+
+function onHashChange() {
+  page.value = window.location.hash === '#holdings' ? 'holdings' : 'dashboard'
+}
+
+onMounted(() => window.addEventListener('hashchange', onHashChange))
+onUnmounted(() => window.removeEventListener('hashchange', onHashChange))
 
 function choose(code: string) {
   select(code)
-  if (window.matchMedia('(max-width: 900px)').matches) {
+  if (window.matchMedia('(max-width: 960px)').matches) {
     detail.value?.scrollIntoView({ block: 'start' })
     detail.value?.focus({ preventScroll: true })
   }
@@ -30,7 +47,7 @@ function choose(code: string) {
 <template>
   <header id="home">
     <div class="bar wrap">
-      <div class="brand">
+      <button class="brand" @click="setPage('dashboard')">
         <svg viewBox="0 0 34 34" width="31" height="31" aria-hidden="true">
           <rect width="34" height="34" rx="10" fill="#0a5043" />
           <path d="M8 23V12L16 7H26L13 15V20Z" fill="#c2ef9f" />
@@ -38,7 +55,18 @@ function choose(code: string) {
           <path d="M8 26L13 23V28H8Z" fill="#82dfc3" />
         </svg>
         FundQuant
-      </div>
+      </button>
+
+      <nav class="nav-tabs" aria-label="页面切换">
+        <button :class="{ active: page === 'dashboard' }" @click="setPage('dashboard')">
+          <LayoutDashboard :size="15" />今日决策
+        </button>
+        <button :class="{ active: page === 'holdings' }" @click="setPage('holdings')">
+          <SlidersHorizontal :size="15" />持仓编辑
+          <i v-if="hasOverrides" class="nav-dot" aria-hidden="true" />
+        </button>
+      </nav>
+
       <button class="manual" @click="guide?.showModal()"><BookOpen :size="16" />规则说明</button>
       <button class="icon" title="刷新" aria-label="刷新报告" :disabled="loading" @click="refresh">
         <RefreshCw :size="17" :class="{ spin: loading }" />
@@ -48,9 +76,25 @@ function choose(code: string) {
 
   <main class="wrap">
     <p v-if="error" role="alert" class="alert">刷新失败，暂停盘中信号。当前数据仅供复盘，请重新刷新。</p>
-    <div v-if="data && chosen" class="layout">
+
+    <HoldingsPage
+      v-if="data && page === 'holdings'"
+      :funds="data.funds"
+      :rows="rows"
+      :overrides="overrides"
+      :logs="logs"
+      :has-overrides="hasOverrides"
+      @back="setPage('dashboard')"
+      @save-all="save"
+      @record-trade="recordTrade"
+      @undo-log="undoLog"
+      @clear-logs="clearLogs"
+      @reset="reset"
+    />
+
+    <div v-else-if="data && chosen" class="layout">
       <aside class="panel">
-        <PulsePanel :rows="rows" :market="overview" :has-overrides="hasOverrides" @edit="editorOpen = true" />
+        <PulsePanel :rows="rows" :market="overview" :has-overrides="hasOverrides" @edit="setPage('holdings')" />
         <FundList :rows="rows" :code="chosen.fund.code" @select="choose" />
       </aside>
       <div id="fund-detail" ref="detail" tabindex="-1">
@@ -59,10 +103,11 @@ function choose(code: string) {
           :market="overview"
           :expired="expired(chosen.fund)"
           :start="data.start"
-          @edit="editorOpen = true"
+          @edit="setPage('holdings')"
         />
       </div>
     </div>
+
     <p v-else-if="!error" class="wait">正在读取五只基金的最新净值与持仓建议…</p>
     <footer>
       <span v-if="data">北京时间 {{ (data.pulse?.generated ?? data.generated).slice(0, 16).replace('T', ' ') }} 更新</span>
@@ -70,21 +115,10 @@ function choose(code: string) {
     </footer>
   </main>
 
-  <HoldingModal
-    v-if="data"
-    :open="editorOpen"
-    :funds="data.funds"
-    :overrides="overrides"
-    :has-overrides="hasOverrides"
-    @close="editorOpen = false"
-    @save="save"
-    @reset="reset"
-  />
-
   <dialog ref="guide">
     <button class="icon close" aria-label="关闭" @click="guide?.close()"><X :size="18" /></button>
     <h2>今日买卖规则说明</h2>
-    <p>页面直接基于你的真实持仓给出今日操作结论，同时保留下方 1 万元基准回测用于验证策略表现。点击「编辑持仓」可随时调整金额、收益率与预留加仓金。</p>
+    <p>页面直接基于你的真实持仓给出今日操作结论，同时保留下方 1 万元基准回测用于验证策略表现。点击顶部「持仓编辑」可随时记录随机定投、减仓或照支付宝数字校准持仓。</p>
 
     <h3>一、实盘持仓决策逻辑（20 / 60 日均线）</h3>
     <ol>
