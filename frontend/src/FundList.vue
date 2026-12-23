@@ -158,10 +158,16 @@ defineEmits<{ select: [code: string] }>()
 .tip p + p { margin-top: 5px; }
 .tip strong { color: var(--ink); white-space: nowrap; }
 @media (hover: hover) { .fund:hover { background: #f4faf6; } }
-@media (max-width: 480px) {
-  .line { padding: 0 12px; gap: 7px; }
-  .identity strong { font-size: 14px; }
-  .badge { font-size: 12px; padding: 4px 9px; }
-  .tip { margin: 0 12px; }
+@media (max-width: 520px) {
+  .line { padding: 0 11px; gap: 6px; }
+  .head { min-height: 32px; font-size: 11.5px; }
+  .fund { min-height: 64px; padding-top: 8px; padding-bottom: 8px; }
+  .identity strong { font-size: 13.5px; }
+  .est-chip { font-size: 10.5px; padding: 1px 5px; }
+  .holding-line { font-size: 11.5px; margin-top: 2px; }
+  .plain-hint { font-size: 11px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .badge { font-size: 11.5px; padding: 4px 8px; }
+  .src { font-size: 10.5px; }
+  .tip { margin: 0 11px; padding: 9px 0 11px; font-size: 11px; line-height: 1.5; }
 }
 </style>

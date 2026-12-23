@@ -215,10 +215,16 @@ h1 {
 .timing b { font-weight: 620; color: #19473d; }
 .timing span { margin-left: auto; }
 .live { color: #075548; background: #dbf6e3; }
-@media (max-width: 480px) {
-  .summary { padding: 15px 15px 15px; }
-  .asset-main strong { font-size: 17px; }
-  .totals b { font-size: 24px; }
-  .timing { padding: 10px 13px; }
+@media (max-width: 520px) {
+  .summary { padding: 12px 14px 12px; }
+  h1 { margin: 7px 0 2px; font-size: 18px; }
+  .next-look { font-size: 11.5px; margin-bottom: 10px; }
+  .totals { margin-bottom: 10px; }
+  .totals b { font-size: 21px; }
+  .totals span { font-size: 11px; margin-top: 2px; }
+  .asset-bar { padding: 8px 11px; }
+  .asset-main strong { font-size: 16.5px; }
+  .asset-sub b { font-size: 13.5px; }
+  .timing { padding: 8px 13px; font-size: 11.5px; }
 }
 </style>

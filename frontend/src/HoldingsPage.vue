@@ -665,7 +665,7 @@ h1 { font-size: 22px; font-weight: 680; letter-spacing: -.3px; }
 .token-head a { color: var(--teal); font-weight: 600; }
 .token-tip { font-size: 12px; color: var(--soft); margin: 5px 0 9px; line-height: 1.55; }
 .token-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.token-row input { flex: 1; min-width: 220px; }
+.token-row input { flex: 1; min-width: 0; }
 
 .hero-actions {
   display: flex;

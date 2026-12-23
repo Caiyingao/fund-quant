@@ -65,30 +65,34 @@ function choose(code: string) {
 <template>
   <header id="home">
     <div class="bar wrap">
-      <button class="brand" @click="setPage('dashboard')">
-        <svg viewBox="0 0 34 34" width="31" height="31" aria-hidden="true">
+      <button class="brand" aria-label="FundQuant 首页" @click="setPage('dashboard')">
+        <svg viewBox="0 0 34 34" width="30" height="30" aria-hidden="true">
           <rect width="34" height="34" rx="10" fill="#0a5043" />
           <path d="M8 23V12L16 7H26L13 15V20Z" fill="#c2ef9f" />
           <path d="M16 17L26 11V17L16 23Z" fill="white" />
           <path d="M8 26L13 23V28H8Z" fill="#82dfc3" />
         </svg>
-        FundQuant
+        <span class="brand-name">FundQuant</span>
       </button>
 
       <nav class="nav-tabs" aria-label="页面切换">
         <button :class="{ active: page === 'dashboard' }" @click="setPage('dashboard')">
-          <LayoutDashboard :size="15" />今日决策
+          <LayoutDashboard :size="14" />今日决策
         </button>
         <button :class="{ active: page === 'holdings' }" @click="setPage('holdings')">
-          <SlidersHorizontal :size="15" />持仓编辑
+          <SlidersHorizontal :size="14" />持仓编辑
           <i v-if="hasToken" class="nav-dot" aria-hidden="true" />
         </button>
       </nav>
 
-      <button class="manual" @click="guide?.showModal()"><BookOpen :size="16" />规则说明</button>
-      <button class="icon" title="刷新" aria-label="刷新报告" :disabled="loading" @click="refresh">
-        <RefreshCw :size="17" :class="{ spin: loading }" />
-      </button>
+      <div class="bar-actions">
+        <button class="manual" title="规则说明" aria-label="规则说明" @click="guide?.showModal()">
+          <BookOpen :size="16" /><span class="manual-text">规则说明</span>
+        </button>
+        <button class="icon" title="刷新" aria-label="刷新报告" :disabled="loading" @click="refresh">
+          <RefreshCw :size="16" :class="{ spin: loading }" />
+        </button>
+      </div>
     </div>
   </header>
 
