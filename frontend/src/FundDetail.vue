@@ -51,25 +51,68 @@ const timingLabel = computed(() => {
   return props.expired ? '已过 15:00 仅复盘' : '今日 14:45 尾盘确认后 15:00 前下单'
 })
 
-const chartGuide = computed(() => {
+const chartMetrics = computed(() => {
   const r = props.row
-  const navStr = price(r.nav)
-  const ma20Str = price(r.fast)
-  const ma60Str = price(r.slow)
-  const step1 = r.nav <= r.fast
-    ? `当前绿线（${navStr}）在橙线（${ma20Str}）下方，短期还没企稳（还差 ${pct(Math.max(0.1, fund.value.triggers.standMa20Pct), 1)}），所以不动；须绿线连站橙线上方 ≥3 日且橙线走平上翘，避开假反弹才给加仓。`
-    : `当前绿线（${navStr}）已在橙线（${ma20Str}）上方（连站 ${r.ma20Streak}/3 日），需同时满足连站 ≥3 日、橙线 5 日斜率向上且不脉冲追高（≤2σ20）才触发加仓。`
-  const step2 = r.fast <= r.slow
-    ? `当前橙线（${ma20Str}）低于蓝灰虚线（${ma60Str}），中期仍偏弱；未来橙线上穿蓝灰（金叉）且连站 5 日才算趋势彻底转强。等你回本且净利 ≥+10% 后，若再出现橙线连跌 2 日破蓝灰虚线，系统会提示减仓落袋。`
-    : `当前橙线（${ma20Str}）已高于蓝灰虚线（${ma60Str}），中期趋势偏多；将来回本且净利 ≥+10% 后，若橙线连续 2 日跌破蓝灰虚线，系统会提示落袋保护利润。`
+  const standPct = fund.value.triggers.standMa20Pct
+  const trendGap = ((r.fast / r.slow) - 1) * 100
   const dev250 = fund.value.longMA.dev250
   const dev100 = fund.value.longMA.dev100
-  const step3 = dev250 !== null
-    ? `当前绿线相对年线（MA250）偏离 ${pct(dev250, 1)}：${dev250 <= -15 ? '处于深跌低位区，更印证绝不在地板割肉，耐心等右侧企稳' : dev250 >= 15 ? '处于相对高位区，盈利后更要严格执行止盈保护' : '处于历史中位区，按 20/60 趋势节奏执行即可'}。`
-    : dev100 !== null
-      ? `当前绿线相对半年线（MA100）偏离 ${pct(dev100, 1)}，仅作高低位参考，不直接触发买卖。`
-      : '成立时间较短，暂以绿/橙/蓝灰三条线为主。'
-  return { step1, step2, step3 }
+  const longDev = dev250 ?? dev100
+  const vol = fund.value.volatility
+
+  const items = [
+    {
+      label: '企稳指标（能否加仓）',
+      value: r.nav > r.fast ? `已站上 · 连站 ${r.ma20Streak}/3 天` : `未达标 · 还差 +${Math.max(0.1, standPct).toFixed(1)}%`,
+      note: r.nav > r.fast ? '满足连站 3 天且均线走平才给加仓' : '没站上 20 日线前严禁补仓',
+      tone: r.verdict === 'buy' ? 'good' : 'muted',
+    },
+    {
+      label: '中期趋势（20/60 强弱）',
+      value: r.fast > r.slow ? `多头偏强 (${pct(trendGap, 1)})` : `空头偏弱 (${pct(trendGap, 1)})`,
+      note: r.fast > r.slow ? '趋势向上，适合拿住或确认后加仓' : '趋势未反转，不追高、不盲目抄底',
+      tone: r.fast > r.slow ? 'good' : 'warn',
+    },
+    {
+      label: dev250 !== null ? '年线位置（历史高低）' : '半年线位置（历史高低）',
+      value: longDev === null
+        ? '历史较短'
+        : longDev <= -15
+          ? `低位区 (${pct(longDev, 1)})`
+          : longDev >= 15
+            ? `高位区 (${pct(longDev, 1)})`
+            : `中位区 (${pct(longDev, 1)})`,
+      note: longDev !== null && longDev <= -15
+        ? '处于深跌低位，守住不割肉底线'
+        : longDev !== null && longDev >= 15
+          ? '位置偏高，盈利后严守止盈线'
+          : '位置中性，按企稳与趋势信号执行',
+      tone: longDev !== null && longDev <= -15 ? 'good' : longDev !== null && longDev >= 15 ? 'warn' : 'muted',
+    },
+    {
+      label: '波动温度（仓位节奏）',
+      value: vol?.annVol60 ? `${vol.regime} (${vol.annVol60}%)` : '正常波动',
+      note: vol?.regime === '高波动' ? '波动剧烈，触发加仓时金额自动减半' : '波动可控，按正常比例执行即可',
+      tone: vol?.regime === '高波动' ? 'warn' : 'muted',
+    },
+  ]
+
+  let todayUse = ''
+  if (r.verdict === 'buy') {
+    todayUse = r.allocation.suggestedAmount > 0
+      ? `今日怎么用：企稳与风控指标全部达标，15:00 前去支付宝加仓 ${money(r.allocation.suggestedAmount)}，完成后到「持仓编辑」记一笔即可。`
+      : `今日怎么用：企稳指标已达标，建议动用现金池 ${r.allocation.suggestedPct}%（先去「持仓编辑」填现金池余额即可算出精确金额），15:00 前下单。`
+  } else if (r.verdict === 'sell') {
+    todayUse = `今日怎么用：已触及盈利保护线，15:00 前去支付宝赎回 ${r.sellSharesNow.toFixed(2)} 份（优先免赎回费份额）；未满 7 天份额留着到期再卖。`
+  } else if (r.verdict === 'pending') {
+    todayUse = '今日怎么用：当前估值卡在触发边界上，14:55 再刷新一次；如果还是待定，今天直接不操作。'
+  } else if (props.market.status === '已收盘') {
+    todayUse = `今日怎么用：已过 15:00 下单截止时间，且当前${r.nav <= r.fast ? `企稳指标未达标（还差 +${Math.max(0.1, standPct).toFixed(1)}%）` : '未达操作条件'}。今天什么都不用做，随机定投的钱先攒现金池，明天 14:45 再看。`
+  } else {
+    todayUse = `今日怎么用：上面指标显示今天不满足${r.isLossMode ? '企稳加仓' : '加减仓'}条件，今天直接不动、不用盯图；14:45 尾盘如有变化系统会自动高亮提醒。`
+  }
+
+  return { items, todayUse }
 })
 
 const chartKeys = computed(() => {
@@ -265,20 +308,16 @@ const chartKeys = computed(() => {
         </span>
       </div>
       <FundChart :fund="fund" :period="period" :show-long-m-a="showLongMA" />
-      <div class="caption">小技巧：日常看短期企稳可点右上角「60日」并关掉「MA100/250」，只看绿、橙、蓝灰三条线最直观。</div>
 
-      <section class="chart-guide" aria-label="走势图怎么看与操作建议">
-        <div class="guide-lines">
-          <span><i :style="{ background: colors[0] }" /><b>绿粗线</b> 每天净值</span>
-          <span><i :style="{ background: colors[1] }" /><b>橙实线(MA20)</b> 1个月均价·补仓企稳线</span>
-          <span><i :style="{ background: colors[2] }" /><b>蓝灰虚线(MA60)</b> 1季度均价·多空分界线</span>
-          <span><i style="background:#8a5a9e" /><i style="background:#c45b4d;margin-left:-3px" /><b>紫/红点线(MA100/250)</b> 半年/年线·只看高低位</span>
+      <section class="chart-guide" aria-label="核心指标解读与今日用法">
+        <div class="metric-cards">
+          <div v-for="m in chartMetrics.items" :key="m.label" class="metric-card" :class="'mt-' + m.tone">
+            <span class="mc-label">{{ m.label }}</span>
+            <strong class="mc-val">{{ m.value }}</strong>
+            <small class="mc-note">{{ m.note }}</small>
+          </div>
         </div>
-        <ol class="guide-steps">
-          <li><strong>看绿线 vs 橙线（能不能补仓）：</strong>{{ chartGuide.step1 }}</li>
-          <li><strong>看橙线 vs 蓝灰虚线（大趋势与止盈）：</strong>{{ chartGuide.step2 }}</li>
-          <li><strong>看绿线 vs 紫/红点线（历史高低位）：</strong>{{ chartGuide.step3 }}</li>
-        </ol>
+        <p class="today-use" :class="'use-' + row.verdict">{{ chartMetrics.todayUse }}</p>
       </section>
     </section>
   </article>

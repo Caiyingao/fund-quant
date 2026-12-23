@@ -422,33 +422,45 @@ summary { cursor: pointer; padding: 4px 0; font-weight: 550; }
 .ranges button.active, .ranges button:hover { background: #e4f1e9; color: var(--teal); }
 .toggle-long { border: 1px solid #d5e3db; }
 .keys { gap: 12px; margin: 14px 0 0; font-size: 12px; color: #52655e; flex-wrap: wrap; }
-.keys i, table i, .guide-lines i { display: inline-block; width: 12px; height: 3px; border-radius: 3px; margin: 0 6px 3px 0; }
+.keys i, table i { display: inline-block; width: 12px; height: 3px; border-radius: 3px; margin: 0 6px 3px 0; }
 .chart-guide {
-  margin-top: 14px;
-  padding: 13px 15px;
-  border-radius: 12px;
+  margin-top: 12px;
+  display: grid;
+  gap: 10px;
+}
+.metric-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+.metric-card {
+  padding: 10px 12px;
+  border-radius: 11px;
   background: #f6faf8;
   border: 1px solid #e3ece7;
 }
-.guide-lines {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 14px;
-  font-size: 12px;
-  color: #4b625a;
-  padding-bottom: 10px;
-  border-bottom: 1px solid #e5eee9;
+.metric-card.mt-good { background: #effbf4; border-color: #c2ebd5; }
+.metric-card.mt-warn { background: #fff9f0; border-color: #f3dbb2; }
+.mc-label { display: block; font-size: 11.5px; color: var(--soft); }
+.mc-val { display: block; font-size: 14px; font-weight: 660; color: var(--ink); margin: 2px 0; }
+.mt-good .mc-val { color: #056b4c; }
+.mt-warn .mc-val { color: #9c5304; }
+.mc-note { display: block; font-size: 11.5px; color: #5f746c; line-height: 1.45; }
+.today-use {
+  padding: 11px 14px;
+  border-radius: 11px;
+  font-size: 13px;
+  font-weight: 560;
+  line-height: 1.6;
+  background: #eff4f2;
+  color: #2c453e;
 }
-.guide-lines b { color: var(--ink); font-weight: 620; margin-right: 2px; }
-.guide-steps {
-  margin: 10px 0 0;
-  padding-left: 18px;
-  font-size: 12.5px;
-  color: #425a52;
-  line-height: 1.7;
+.today-use.use-buy { background: #dff7ea; color: #055e43; }
+.today-use.use-sell { background: #ffe9e6; color: #9e2318; }
+.today-use.use-pending { background: #fff4d9; color: #8c5200; }
+@media (max-width: 560px) {
+  .metric-cards { grid-template-columns: 1fr; }
 }
-.guide-steps li + li { margin-top: 5px; }
-.guide-steps strong { color: var(--ink); font-weight: 620; }
 .stats, .chart { margin-top: 16px; }
 .ledger { margin-top: 24px; }
 select { padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; font-size: 13.5px; }
