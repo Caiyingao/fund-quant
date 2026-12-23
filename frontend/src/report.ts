@@ -2,6 +2,7 @@ import { computed, onMounted, onUnmounted, shallowRef } from 'vue'
 
 export type Mode = 'step' | 'hold' | 'cross'
 export type ActionTone = 'sell' | 'reduce' | 'buy' | 'add' | 'hold' | 'wait' | 'pause'
+export type HoldingState = 'LOSS' | 'PENDING' | 'ARMED' | 'EMPTY'
 export const modes: Mode[] = ['step', 'cross', 'hold']
 export const labels = { step: '分批趋势', cross: '双均线', hold: '买入持有' }
 export const colors = ['#147967', '#ca812c', '#7c87ad']
@@ -9,27 +10,64 @@ export const colors = ['#147967', '#ca812c', '#7c87ad']
 export interface Order { day: string; action: string; nav: number; cash: number; units: number }
 export interface Result { gain: number; drawdown: number; orders: Order[]; curve: number[] }
 
+export interface HoldingLot {
+  confirmDate: string
+  shares: number
+  cost: number
+}
+
+export interface EpisodeState {
+  id: number
+  buys: number
+  addDone: boolean
+  lastNav: number
+}
+
 export interface HoldingData {
   asOf: string
+  lots: HoldingLot[]
+  armed: boolean
+  peakProfit: number
+  halfDone: boolean
+  episode: EpisodeState
   shares: number
   cost: number
   amount: number
+  netValue: number
+  estimatedFee: number
   profit: number
+  netProfit: number
   returnPct: number | null
+  netReturnPct: number | null
+  freeShares: number
+  fee05Shares: number
+  fee15Shares: number
+  fee15UnlockDate: string | null
   breakevenPct: number
-  peakNav: number
   extraCash: number
 }
 
 export interface VolatilityInfo {
   annVol60: number | null
+  sigma20: number | null
   regime: string
 }
 
 export interface ActionAdvice {
+  state: HoldingState
   action: string
   tone: ActionTone
+  dcaTier: 'stable' | 'strong' | null
   reason: string
+}
+
+export interface AllocationPlan {
+  priority: number | null
+  costSharePct: number
+  cappedByConcentration: boolean
+  suggestedPct: number
+  suggestedAmount: number
+  mom20Pct: number
 }
 
 export interface Triggers {
@@ -54,10 +92,13 @@ export interface Fund {
   locked: boolean
   signal: string
   change: number
+  mom20Pct: number
+  episodeId: number
   series: [string, number, number, number, number | null, number | null][]
   runs: Record<Mode, Result>
   holding: HoldingData
   advice: ActionAdvice
+  allocation?: AllocationPlan
   triggers: Triggers
   longMA: LongMA
   volatility?: VolatilityInfo
@@ -79,6 +120,8 @@ export interface Snapshot {
   method?: string
   styleDrift?: boolean
   driftNote?: string
+  bandMultiplier?: number
+  reportAgeDays?: number
   band?: number
   estMove?: number | null
   asOf?: string
@@ -100,6 +143,7 @@ export interface Report {
   start: string
   generated: string
   engine: string
+  cashPool?: number
   holdingsNote?: string
   funds: Fund[]
   pulse?: Pulse

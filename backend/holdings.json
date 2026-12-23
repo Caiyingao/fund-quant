@@ -1,11 +1,67 @@
 {
   "asOf": "2026-12-22",
-  "note": "默认持仓来自 2026-12-23 养基宝/支付宝截图（对应 2026-12-22 确认净值），可在页面本地覆盖调整",
+  "cashPool": 0,
+  "note": "基于 2026-12-22 支付宝官方确认持仓（精确成本与份额批次），支持三态利润保护与现金池分配",
   "funds": {
-    "024481": { "amount": 8901.01, "returnPct": -47.27, "extraCash": 0 },
-    "020900": { "amount": 10375.91, "returnPct": -42.25, "extraCash": 0 },
-    "017470": { "amount": 13715.90, "returnPct": -27.54, "extraCash": 0 },
-    "007491": { "amount": 13677.76, "returnPct": -21.81, "extraCash": 0 },
-    "016874": { "amount": 9038.12, "returnPct": -50.36, "extraCash": 0 }
+    "024481": {
+      "amount": 8901.01,
+      "returnPct": -47.26,
+      "extraCash": 0,
+      "armed": false,
+      "peakProfit": 0,
+      "halfDone": false,
+      "episode": { "id": 0, "buys": 0, "addDone": false, "lastNav": 0 },
+      "lots": [
+        { "confirmDate": "2026-11-01", "shares": 8799.81, "cost": 16877.98 }
+      ]
+    },
+    "020900": {
+      "amount": 10375.91,
+      "returnPct": -42.25,
+      "extraCash": 0,
+      "armed": false,
+      "peakProfit": 0,
+      "halfDone": false,
+      "episode": { "id": 0, "buys": 0, "addDone": false, "lastNav": 0 },
+      "lots": [
+        { "confirmDate": "2026-11-01", "shares": 4930.11, "cost": 17966.57 }
+      ]
+    },
+    "017470": {
+      "amount": 13715.90,
+      "returnPct": -27.54,
+      "extraCash": 0,
+      "armed": false,
+      "peakProfit": 0,
+      "halfDone": false,
+      "episode": { "id": 0, "buys": 0, "addDone": false, "lastNav": 0 },
+      "lots": [
+        { "confirmDate": "2026-11-01", "shares": 6436.97, "cost": 18928.61 }
+      ]
+    },
+    "007491": {
+      "amount": 13677.76,
+      "returnPct": -21.80,
+      "extraCash": 0,
+      "armed": false,
+      "peakProfit": 0,
+      "halfDone": false,
+      "episode": { "id": 0, "buys": 0, "addDone": false, "lastNav": 0 },
+      "lots": [
+        { "confirmDate": "2026-11-01", "shares": 3753.81, "cost": 17491.56 }
+      ]
+    },
+    "016874": {
+      "amount": 9038.12,
+      "returnPct": -50.36,
+      "extraCash": 0,
+      "armed": false,
+      "peakProfit": 0,
+      "halfDone": false,
+      "episode": { "id": 0, "buys": 0, "addDone": false, "lastNav": 0 },
+      "lots": [
+        { "confirmDate": "2026-11-01", "shares": 10672.00, "cost": 18207.04 }
+      ]
+    }
   }
 }

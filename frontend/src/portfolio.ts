@@ -1,11 +1,13 @@
 import { computed, ref, shallowRef } from 'vue'
-import { last, type Fund, type HoldingData } from './report'
+import { last, type EpisodeState, type Fund, type HoldingData, type HoldingLot } from './report'
 
 const REPO = 'Caiyingao/fund-quant'
 const FILE_PATH = 'backend/holdings.json'
 const BRANCH = 'main'
 const API_URL = `https://api.github.com/repos/${REPO}/contents/${FILE_PATH}`
 const TOKEN_KEY = 'fundquant-gh-token'
+const FEE30_CODES = new Set(['024481', '007491', '016874'])
+const ARM_RETURN_PCT = 10.0
 
 export const GITHUB_TOKEN_CREATE_URL = 'https://github.com/settings/personal-access-tokens/new'
 export const GITHUB_ACTIONS_URL = `https://github.com/${REPO}/actions/workflows/publish.yml`
@@ -15,10 +17,16 @@ export interface HoldingsFileEntry {
   amount: number
   returnPct: number
   extraCash: number
+  armed?: boolean
+  peakProfit?: number
+  halfDone?: boolean
+  episode?: EpisodeState
+  lots?: HoldingLot[]
 }
 
 export interface HoldingsFile {
   asOf: string
+  cashPool?: number
   note: string
   funds: Record<string, HoldingsFileEntry>
 }
@@ -31,6 +39,83 @@ export interface CommitResult {
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100
+
+function daysBetween(startIso: string, endIso: string): number {
+  const a = Date.parse(startIso.slice(0, 10) + 'T00:00:00Z')
+  const b = Date.parse(endIso.slice(0, 10) + 'T00:00:00Z')
+  return Math.floor((b - a) / 86400000)
+}
+
+function addDays(iso: string, days: number): string {
+  const ms = Date.parse(iso.slice(0, 10) + 'T00:00:00Z') + days * 86400000
+  return new Date(ms).toISOString().slice(0, 10)
+}
+
+export function lotFeeRate(code: string, confirmDate: string, evalDate: string): number {
+  const days = daysBetween(confirmDate, evalDate)
+  if (days < 7) return 0.015
+  if (days < 30 && FEE30_CODES.has(code)) return 0.005
+  return 0
+}
+
+export function analyzeLots(code: string, lots: HoldingLot[], nav: number, evalDate: string) {
+  let freeSh = 0
+  let fee05Sh = 0
+  let fee15Sh = 0
+  let totalSh = 0
+  let totalCost = 0
+  let netVal = 0
+  let totalFee = 0
+  let earliestUnlock: string | null = null
+
+  for (const lot of lots) {
+    const sh = Math.max(0, Number(lot.shares) || 0)
+    const c = Math.max(0, Number(lot.cost) || 0)
+    const cd = (lot.confirmDate || '2020-01-01').slice(0, 10)
+    if (sh <= 0) continue
+    const fr = lotFeeRate(code, cd, evalDate)
+    const gross = sh * nav
+    const fee = gross * fr
+    totalSh += sh
+    totalCost += c
+    netVal += gross - fee
+    totalFee += fee
+    if (fr >= 0.014) {
+      fee15Sh += sh
+      const unlock = addDays(cd, 7)
+      if (unlock > evalDate && (!earliestUnlock || unlock < earliestUnlock)) {
+        earliestUnlock = unlock
+      }
+    } else if (fr > 0) {
+      fee05Sh += sh
+    } else {
+      freeSh += sh
+    }
+  }
+
+  const grossVal = round2(totalSh * nav)
+  netVal = round2(netVal)
+  totalCost = round2(totalCost)
+  const netProfit = round2(netVal - totalCost)
+  const profit = round2(grossVal - totalCost)
+  const netReturnPct = totalSh > 0 && totalCost > 0 ? Math.round((netVal / totalCost - 1) * 10000) / 100 : null
+  const returnPct = totalSh > 0 && totalCost > 0 ? Math.round((grossVal / totalCost - 1) * 10000) / 100 : null
+  return {
+    shares: round2(totalSh),
+    cost: totalCost,
+    amount: grossVal,
+    netValue: netVal,
+    estimatedFee: round2(totalFee),
+    profit,
+    netProfit,
+    returnPct,
+    netReturnPct,
+    freeShares: round2(freeSh),
+    fee05Shares: round2(fee05Sh),
+    fee15Shares: round2(fee15Sh),
+    fee15UnlockDate: earliestUnlock,
+  }
+}
 
 function utf8ToBase64(text: string): string {
   const bytes = new TextEncoder().encode(text)
@@ -47,7 +132,6 @@ function base64ToUtf8(base64: string): string {
 
 function loadToken(): string {
   try {
-    // Clean up legacy local holdings caches so GitHub holdings.json is the single source of truth.
     localStorage.removeItem('fundquant-holdings-v1')
     localStorage.removeItem('fundquant-holding-logs-v1')
     return localStorage.getItem(TOKEN_KEY)?.trim() ?? ''
@@ -61,62 +145,85 @@ export function resolveUserHolding(fund: Fund, remote: HoldingsFile | null): Hol
   const entry = remote.funds?.[fund.code]
   if (!entry) return fund.holding
   const latestNav = last(fund)[1]
-  const refRow = fund.series.find(r => r[0] === remote.asOf)
-  const refNav = refRow ? refRow[1] : latestNav
-  const baseAmount = Math.max(0, Number(entry.amount) || 0)
-  const extraCash = Math.max(0, round2(Number(entry.extraCash) || 0))
-  if (baseAmount <= 0) {
-    return {
-      asOf: remote.asOf || fund.latest,
-      shares: 0,
-      cost: 0,
-      amount: 0,
-      profit: 0,
-      returnPct: null,
-      breakevenPct: 0,
-      peakNav: latestNav,
-      extraCash,
-    }
+  let lots: HoldingLot[] = Array.isArray(entry.lots) && entry.lots.length
+    ? entry.lots
+    : []
+  if (!lots.length && (Number(entry.amount) || 0) > 0) {
+    const refRow = fund.series.find(r => r[0] === remote.asOf)
+    const refNav = refRow ? refRow[1] : latestNav
+    const baseAmount = Math.max(0, Number(entry.amount) || 0)
+    const baseRet = Number(entry.returnPct)
+    const denom = Number.isFinite(baseRet) && 1 + baseRet / 100 > 0.01 ? 1 + baseRet / 100 : 1
+    lots = [{ confirmDate: '2026-11-01', shares: round2(baseAmount / refNav), cost: round2(baseAmount / denom) }]
   }
-  const baseRet = Number(entry.returnPct)
-  const denom = Number.isFinite(baseRet) && 1 + baseRet / 100 > 0.01 ? 1 + baseRet / 100 : 1
-  const shares = round2(baseAmount / refNav)
-  const cost = round2(baseAmount / denom)
-  const amount = round2(shares * latestNav)
-  const profit = round2(amount - cost)
-  const returnPct = cost > 0 ? Math.round((amount / cost - 1) * 10000) / 100 : null
-  const breakevenPct = amount > 0 && cost > amount ? Math.round((cost / amount - 1) * 10000) / 100 : 0
-  const peakNav = Math.max(fund.holding.peakNav || latestNav, latestNav)
+  const metrics = analyzeLots(fund.code, lots, latestNav, fund.forDay)
+  const breakevenPct = metrics.netValue > 0 && metrics.cost > metrics.netValue
+    ? Math.round((metrics.cost / metrics.netValue - 1) * 10000) / 100
+    : 0
+  let armed = Boolean(entry.armed)
+  let peakProfit = Number(entry.peakProfit) || 0
+  if (armed || (metrics.netReturnPct !== null && metrics.netReturnPct >= ARM_RETURN_PCT)) {
+    armed = true
+    peakProfit = round2(Math.max(peakProfit, metrics.netProfit))
+  }
   return {
     asOf: remote.asOf || fund.latest,
-    shares,
-    cost,
-    amount,
-    profit,
-    returnPct,
+    lots,
+    armed,
+    peakProfit,
+    halfDone: Boolean(entry.halfDone),
+    episode: entry.episode ?? { id: 0, buys: 0, addDone: false, lastNav: 0 },
     breakevenPct,
-    peakNav,
-    extraCash,
+    extraCash: Math.max(0, round2(Number(entry.extraCash) || 0)),
+    ...metrics,
   }
+}
+
+export function calibrateLots(
+  existingLots: HoldingLot[],
+  code: string,
+  evalDate: string,
+  targetShares: number,
+  targetCost: number,
+): HoldingLot[] {
+  if (targetShares <= 0) return []
+  // Preserve any recent un-matured lots (<30d for active, <7d for index) so fee tiers are never wiped out on calibration.
+  const recent = existingLots.filter(l => l.shares > 0 && lotFeeRate(code, l.confirmDate, evalDate) > 0)
+  const recentShares = recent.reduce((s, l) => s + l.shares, 0)
+  const recentCost = recent.reduce((s, l) => s + l.cost, 0)
+  if (recentShares > 0 && targetShares > recentShares + 0.01) {
+    const baseShares = round2(targetShares - recentShares)
+    const baseCost = Math.max(0, round2(targetCost - recentCost))
+    return [{ confirmDate: '2026-11-01', shares: baseShares, cost: baseCost }, ...recent]
+  }
+  return [{ confirmDate: '2026-11-01', shares: round2(targetShares), cost: Math.max(0, round2(targetCost)) }]
 }
 
 export function buildHoldingsPayload(
   funds: Fund[],
   entries: Record<string, HoldingsFileEntry>,
+  cashPool: number,
   note?: string,
 ): HoldingsFile {
   const latestDay = funds[0]?.latest ?? new Date().toISOString().slice(0, 10)
   const ordered: Record<string, HoldingsFileEntry> = {}
   for (const f of funds) {
     const e = entries[f.code] ?? { amount: 0, returnPct: 0, extraCash: 0 }
+    const hasPos = (Number(e.amount) || 0) > 0
     ordered[f.code] = {
       amount: Math.max(0, round2(e.amount)),
-      returnPct: e.amount > 0 && Number.isFinite(e.returnPct) ? round2(e.returnPct) : 0,
+      returnPct: hasPos && Number.isFinite(e.returnPct) ? round2(e.returnPct) : 0,
       extraCash: Math.max(0, round2(e.extraCash)),
+      armed: hasPos ? Boolean(e.armed) : false,
+      peakProfit: hasPos ? round2(Number(e.peakProfit) || 0) : 0,
+      halfDone: hasPos ? Boolean(e.halfDone) : false,
+      episode: e.episode ?? { id: 0, buys: 0, addDone: false, lastNav: 0 },
+      lots: hasPos ? (e.lots ?? []) : [],
     }
   }
   return {
     asOf: latestDay,
+    cashPool: Math.max(0, round2(cashPool)),
     note: note ?? `更新于 ${new Date().toLocaleDateString('zh-CN')}（对应 ${latestDay} 确认净值），直连写入 backend/holdings.json`,
     funds: ordered,
   }
@@ -186,7 +293,6 @@ export function usePortfolio() {
     syncing.value = true
     syncError.value = ''
     try {
-      // Always pull latest sha right before PUT to avoid 409 conflicts.
       const headRes = await fetch(`${API_URL}?ref=${BRANCH}&t=${Date.now()}`, {
         cache: 'no-store',
         headers: {

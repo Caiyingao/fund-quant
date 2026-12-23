@@ -11,10 +11,11 @@ import {
   Plus,
   RefreshCw,
 } from '@lucide/vue'
-import { last, money, pct, price, signedMoney, type Fund } from './report'
+import { last, money, pct, price, signedMoney, type Fund, type HoldingLot } from './report'
 import type { DecisionRow } from './conditions'
 import {
   buildHoldingsPayload,
+  calibrateLots,
   GITHUB_ACTIONS_URL,
   GITHUB_EDIT_URL,
   GITHUB_TOKEN_CREATE_URL,
@@ -27,6 +28,7 @@ import {
 const props = defineProps<{
   funds: Fund[]
   rows: DecisionRow[]
+  defaultCashPool: number
   token: string
   hasToken: boolean
   remoteHoldings: HoldingsFile | null
@@ -54,6 +56,7 @@ interface FundDraft {
 }
 
 const drafts = reactive<Record<string, FundDraft>>({})
+const cashPoolInput = ref('0')
 const tokenInput = ref(props.token)
 const copied = ref(false)
 const toast = ref('')
@@ -66,6 +69,8 @@ function showToast(msg: string) {
 }
 
 function syncDrafts() {
+  const pool = props.remoteHoldings?.cashPool ?? props.defaultCashPool ?? 0
+  cashPoolInput.value = pool > 0 ? pool.toFixed(2) : '0'
   for (const f of props.funds) {
     const h = resolveUserHolding(f, props.remoteHoldings)
     const nav = last(f)[1]
@@ -82,7 +87,7 @@ function syncDrafts() {
   }
 }
 
-watch(() => [props.funds, props.remoteHoldings], syncDrafts, { immediate: true, deep: true })
+watch(() => [props.funds, props.remoteHoldings, props.defaultCashPool], syncDrafts, { immediate: true, deep: true })
 watch(() => props.token, v => { tokenInput.value = v })
 
 onMounted(() => {
@@ -94,10 +99,10 @@ onMounted(() => {
 const totals = computed(() => {
   const amount = props.rows.reduce((s, r) => s + r.holding.amount, 0)
   const cost = props.rows.reduce((s, r) => s + r.holding.cost, 0)
-  const extra = props.rows.reduce((s, r) => s + r.holding.extraCash, 0)
   const profit = amount - cost
   const ret = cost > 0 ? (amount / cost - 1) * 100 : null
-  return { amount, cost, extra, profit, ret }
+  const pool = Math.max(0, Number(cashPoolInput.value) || 0)
+  return { amount, cost, profit, ret, pool }
 })
 
 function onAmountOrRetChange(code: string) {
@@ -134,31 +139,47 @@ function collectEntries(): Record<string, HoldingsFileEntry> {
   const entries: Record<string, HoldingsFileEntry> = {}
   for (const f of props.funds) {
     const d = drafts[f.code]
+    const cur = resolveUserHolding(f, props.remoteHoldings)
+    const nav = last(f)[1]
     const amount = Math.max(0, Number(d?.amount) || 0)
     const profit = Number(d?.profit)
     const ret = Number(d?.returnPct)
+    let cost = 0
     let returnPct = 0
     if (amount > 0) {
       if (Number.isFinite(profit) && amount - profit > 0.01) {
-        returnPct = ((amount / (amount - profit) - 1) * 100)
-      } else if (Number.isFinite(ret)) {
+        cost = amount - profit
+        returnPct = (amount / cost - 1) * 100
+      } else if (Number.isFinite(ret) && 1 + ret / 100 > 0.01) {
+        cost = amount / (1 + ret / 100)
         returnPct = ret
+      } else {
+        cost = amount
       }
     }
+    const targetShares = amount > 0 ? Math.round((amount / nav) * 100) / 100 : 0
+    const nextLots = calibrateLots(cur.lots, f.code, f.forDay, targetShares, cost)
+    // Preserve armed / peakProfit / halfDone / episode across calibration (only reset when cleared to 0)!
     entries[f.code] = {
       amount: Math.round(amount * 100) / 100,
       returnPct: Math.round(returnPct * 100) / 100,
       extraCash: Math.max(0, Math.round((Number(d?.extraCash) || 0) * 100) / 100),
+      armed: amount > 0 ? cur.armed : false,
+      peakProfit: amount > 0 ? cur.peakProfit : 0,
+      halfDone: amount > 0 ? cur.halfDone : false,
+      episode: cur.episode,
+      lots: nextLots,
     }
   }
   return entries
 }
 
 function submitCalibration(fund?: Fund) {
-  const payload = buildHoldingsPayload(props.funds, collectEntries())
+  const pool = Math.max(0, Number(cashPoolInput.value) || 0)
+  const payload = buildHoldingsPayload(props.funds, collectEntries(), pool)
   const msg = fund
     ? `Update ${fund.code} holding in backend/holdings.json`
-    : 'Update holdings in backend/holdings.json'
+    : 'Update holdings and cashPool in backend/holdings.json'
   emit('commit', payload, msg)
 }
 
@@ -174,39 +195,82 @@ function submitQuick(fund: Fund) {
   const latestNav = last(fund)[1]
   const execNav = Number.isFinite(tradeNav) && tradeNav > 0 ? tradeNav : latestNav
   const cur = resolveUserHolding(fund, props.remoteHoldings)
+  const curRow = rowMap.value[fund.code]
+  let pool = Math.max(0, Number(cashPoolInput.value) || 0)
+  let nextLots: HoldingLot[] = cur.lots.map(l => ({ ...l }))
+  let nextEpisode = { ...cur.episode }
+  let nextArmed = cur.armed
+  let nextPeak = cur.peakProfit
+  let nextHalf = cur.halfDone
 
-  let nextShares = cur.shares
-  let nextCost = cur.cost
   if (d.quickType === 'buy') {
-    nextShares = Math.round((cur.shares + tradeAmt / execNav) * 100) / 100
-    nextCost = Math.round((cur.cost + tradeAmt) * 100) / 100
+    const addShares = Math.round((tradeAmt / execNav) * 100) / 100
+    // New lot confirmation date defaults to next trading day (fund.forDay) for accurate 7d/30d fee tracking.
+    nextLots.push({ confirmDate: fund.forDay, shares: addShares, cost: Math.round(tradeAmt * 100) / 100 })
+    const epId = fund.episodeId ?? 0
+    if (nextEpisode.id !== epId) {
+      nextEpisode = { id: epId, buys: 0, addDone: false, lastNav: 0 }
+    }
+    if (curRow?.dcaTier === 'strong') {
+      nextEpisode.addDone = true
+    } else {
+      nextEpisode.buys += 1
+    }
+    nextEpisode.lastNav = execNav
+    if (pool > 0) pool = Math.max(0, Math.round((pool - tradeAmt) * 100) / 100)
   } else {
     if (cur.shares <= 0) {
       showToast('当前为空仓，无法减仓')
       return
     }
-    const curValAtExec = cur.shares * execNav
-    if (tradeAmt >= curValAtExec * 0.999) {
-      nextShares = 0
-      nextCost = 0
-    } else {
-      const ratio = tradeAmt / curValAtExec
-      nextShares = Math.max(0, Math.round((cur.shares - tradeAmt / execNav) * 100) / 100)
-      nextCost = Math.max(0, Math.round(cur.cost * (1 - ratio) * 100) / 100)
+    let remShares = Math.min(cur.shares, Math.round((tradeAmt / execNav) * 100) / 100)
+    const kept: HoldingLot[] = []
+    for (const lot of nextLots) {
+      if (remShares <= 0.005) {
+        kept.push(lot)
+        continue
+      }
+      const take = Math.min(lot.shares, remShares)
+      const ratio = take / lot.shares
+      remShares = Math.max(0, remShares - take)
+      if (lot.shares - take > 0.005) {
+        kept.push({
+          confirmDate: lot.confirmDate,
+          shares: Math.round((lot.shares - take) * 100) / 100,
+          cost: Math.round(lot.cost * (1 - ratio) * 100) / 100,
+        })
+      }
+    }
+    nextLots = kept
+    if (!nextLots.length) {
+      nextArmed = false
+      nextPeak = 0
+      nextHalf = false
+    } else if (curRow?.tone === 'reduce') {
+      nextHalf = true
     }
   }
 
-  const nextAmount = Math.round(nextShares * latestNav * 100) / 100
-  const nextRet = nextShares > 0 && nextCost > 0 ? Math.round((nextAmount / nextCost - 1) * 10000) / 100 : 0
+  const totShares = Math.round(nextLots.reduce((s, l) => s + l.shares, 0) * 100) / 100
+  const totCost = Math.round(nextLots.reduce((s, l) => s + l.cost, 0) * 100) / 100
+  const nextAmount = Math.round(totShares * latestNav * 100) / 100
+  const nextRet = totShares > 0 && totCost > 0 ? Math.round((nextAmount / totCost - 1) * 10000) / 100 : 0
+
   const entries = collectEntries()
   entries[fund.code] = {
     amount: nextAmount,
     returnPct: nextRet,
     extraCash: Math.max(0, Math.round((Number(d.extraCash) || 0) * 100) / 100),
+    armed: nextArmed,
+    peakProfit: nextPeak,
+    halfDone: nextHalf,
+    episode: nextEpisode,
+    lots: nextLots,
   }
   const actionLabel = d.quickType === 'buy' ? `DCA +${tradeAmt.toFixed(2)}` : `Redeem -${tradeAmt.toFixed(2)}`
-  const payload = buildHoldingsPayload(props.funds, entries)
+  const payload = buildHoldingsPayload(props.funds, entries, pool)
   d.quickAmount = ''
+  cashPoolInput.value = pool > 0 ? pool.toFixed(2) : '0'
   emit('commit', payload, `${actionLabel} ${fund.code} in backend/holdings.json`)
 }
 
@@ -234,7 +298,8 @@ function clearToken() {
 }
 
 async function copyJson() {
-  const text = JSON.stringify(buildHoldingsPayload(props.funds, collectEntries()), null, 2)
+  const pool = Math.max(0, Number(cashPoolInput.value) || 0)
+  const text = JSON.stringify(buildHoldingsPayload(props.funds, collectEntries(), pool), null, 2)
   try {
     await navigator.clipboard.writeText(text)
     copied.value = true
@@ -262,9 +327,9 @@ const rowMap = computed(() => Object.fromEntries(props.rows.map(r => [r.fund.cod
 
       <div class="hero-body">
         <div>
-          <h1>持仓编辑 · 直连更新 GitHub JSON</h1>
+          <h1>持仓与现金池管理 · 直连 GitHub</h1>
           <p class="hero-desc">
-            不再把持仓分叉存在本地 <code>localStorage</code>。每次随机定投记一笔或照支付宝校准后，直接写入仓库的 <code>backend/holdings.json</code> 并自动触发 GitHub Actions，约 1 分钟后电脑、手机与 14:50 定时提醒全部同步生效。
+            修改直接写入仓库 <code>backend/holdings.json</code>。追加定投会自动新增带确认日的份额批次（精确追踪 7 天 / 30 天赎回费），照支付宝校准会保留盈利武装状态与峰值利润，不再被重置。
           </p>
         </div>
 
@@ -285,8 +350,10 @@ const rowMap = computed(() => Object.fromEntries(props.rows.map(r => [r.fund.cod
             </strong>
           </div>
           <div>
-            <span>预留加仓金</span>
-            <strong>{{ money(totals.extra) }}</strong>
+            <span>现金池余额 P（待投）</span>
+            <div class="pool-input-wrap">
+              <input v-model="cashPoolInput" type="number" step="500" min="0" inputmode="decimal" aria-label="现金池余额" />
+            </div>
           </div>
         </div>
       </div>
@@ -319,7 +386,7 @@ const rowMap = computed(() => Object.fromEntries(props.rows.map(r => [r.fund.cod
 
       <div class="hero-actions">
         <button class="btn-primary" :disabled="!hasToken || syncing" @click="submitCalibration()">
-          <CloudUpload :size="15" />{{ syncing ? '正在提交 GitHub…' : '提交全部修改到 GitHub' }}
+          <CloudUpload :size="15" />{{ syncing ? '正在提交 GitHub…' : '提交全部修改（含现金池）到 GitHub' }}
         </button>
         <button class="btn-ghost" @click="copyJson">
           <Check v-if="copied" :size="14" /><Copy v-else :size="14" />
@@ -345,7 +412,12 @@ const rowMap = computed(() => Object.fromEntries(props.rows.map(r => [r.fund.cod
       <article v-for="fund in funds" :key="fund.code" class="panel fund-editor-card">
         <div class="card-head">
           <div>
-            <small>{{ fund.code }} · 最新确认净值 {{ price(last(fund)[1]) }}（{{ fund.latest }}）</small>
+            <small>
+              {{ fund.code }} · 净值 {{ price(last(fund)[1]) }} · 状态 {{ rowMap[fund.code]?.state }}
+              <template v-if="rowMap[fund.code]?.holding.lots.length">
+                · {{ rowMap[fund.code].holding.lots.length }} 批次（免赎回费 {{ rowMap[fund.code].holding.freeShares.toFixed(0) }} 份）
+              </template>
+            </small>
             <h2>{{ rowMap[fund.code]?.name ?? fund.name }}</h2>
           </div>
           <span v-if="rowMap[fund.code]" class="badge" :class="'tone-' + rowMap[fund.code].tone">
@@ -353,9 +425,8 @@ const rowMap = computed(() => Object.fromEntries(props.rows.map(r => [r.fund.cod
           </span>
         </div>
 
-        <!-- Quick Random DCA / Reduce -->
         <div v-if="drafts[fund.code]" class="quick-box">
-          <div class="quick-label">方式 1 · 随机定投 / 减仓（自动折算份额与成本并提交 GitHub）</div>
+          <div class="quick-label">方式 1 · 随机定投 / 减仓（自动记入份额批次与周期冷却，并扣减现金池）</div>
           <div class="quick-row">
             <div class="seg">
               <button
@@ -402,10 +473,9 @@ const rowMap = computed(() => Object.fromEntries(props.rows.map(r => [r.fund.cod
           </div>
         </div>
 
-        <!-- Direct Alipay Calibration -->
         <div v-if="drafts[fund.code]" class="calib-box">
           <div class="calib-head">
-            <span>方式 2 · 照支付宝持仓校准</span>
+            <span>方式 2 · 照支付宝持仓校准（保留武装状态与未满期批次）</span>
             <span class="shares-hint">约 {{ rowMap[fund.code]?.holding.shares.toFixed(2) }} 份</span>
           </div>
           <div class="calib-fields">
@@ -443,7 +513,7 @@ const rowMap = computed(() => Object.fromEntries(props.rows.map(r => [r.fund.cod
               />
             </label>
             <label>
-              <span>预留加仓金 (元，0=满仓)</span>
+              <span>盈利期预留加仓金 (元)</span>
               <input
                 v-model="drafts[fund.code].extraCash"
                 type="number"
@@ -519,6 +589,8 @@ h1 { font-size: 22px; font-weight: 680; letter-spacing: -.3px; }
 .hero-stats span { display: block; font-size: 11.5px; color: var(--soft); }
 .hero-stats strong { display: block; font-size: 16.5px; font-weight: 650; margin-top: 2px; }
 .hero-stats small { margin-left: 4px; font-size: 12px; font-weight: 550; }
+.pool-input-wrap { margin-top: 3px; }
+.pool-input-wrap input { padding: 5px 8px; font-size: 14px; font-weight: 620; }
 
 .token-box {
   margin-top: 14px;
@@ -539,12 +611,7 @@ h1 { font-size: 22px; font-weight: 680; letter-spacing: -.3px; }
 .token-head span { display: inline-flex; align-items: center; gap: 6px; }
 .token-head a { color: var(--teal); font-weight: 600; }
 .token-tip { font-size: 12px; color: var(--soft); margin: 5px 0 9px; line-height: 1.55; }
-.token-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
+.token-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .token-row input { flex: 1; min-width: 220px; }
 
 .hero-actions {
@@ -592,11 +659,7 @@ button:disabled { opacity: .48; cursor: not-allowed; }
   font-size: 12px;
 }
 
-.fund-editor-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-}
+.fund-editor-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .fund-editor-card { padding: 18px 20px; display: grid; gap: 13px; align-content: start; }
 .card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
 .card-head h2 { font-size: 17.5px; margin-top: 2px; }
@@ -609,26 +672,10 @@ button:disabled { opacity: .48; cursor: not-allowed; }
   white-space: nowrap;
 }
 
-.quick-box {
-  padding: 12px;
-  border-radius: 12px;
-  background: #eef7f3;
-  border: 1px solid #d5e8df;
-}
+.quick-box { padding: 12px; border-radius: 12px; background: #eef7f3; border: 1px solid #d5e8df; }
 .quick-label { font-size: 12px; font-weight: 620; color: #154e41; margin-bottom: 8px; }
-.quick-row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1.35fr) 88px auto;
-  gap: 7px;
-  align-items: center;
-}
-.seg {
-  display: inline-flex;
-  background: white;
-  border: 1px solid #cde0d6;
-  border-radius: 8px;
-  padding: 2px;
-}
+.quick-row { display: grid; grid-template-columns: auto minmax(0, 1.35fr) 88px auto; gap: 7px; align-items: center; }
+.seg { display: inline-flex; background: white; border: 1px solid #cde0d6; border-radius: 8px; padding: 2px; }
 .seg button {
   display: inline-flex;
   align-items: center;
@@ -641,35 +688,13 @@ button:disabled { opacity: .48; cursor: not-allowed; }
 }
 .seg button.active { background: var(--teal); color: white; font-weight: 600; }
 .seg button.active.sell { background: #c43a2b; color: white; }
-.btn-teal-sm {
-  padding: 8px 12px;
-  background: var(--teal);
-  color: white;
-  white-space: nowrap;
-}
+.btn-teal-sm { padding: 8px 12px; background: var(--teal); color: white; white-space: nowrap; }
 .btn-teal-sm:hover:not(:disabled) { background: #085c4c; }
 
-.calib-box {
-  padding: 12px;
-  border-radius: 12px;
-  background: #f8fbf9;
-  border: 1px solid var(--line);
-}
-.calib-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink);
-  margin-bottom: 9px;
-}
+.calib-box { padding: 12px; border-radius: 12px; background: #f8fbf9; border: 1px solid var(--line); }
+.calib-head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 600; color: var(--ink); margin-bottom: 9px; }
 .shares-hint { color: var(--soft); font-weight: 500; }
-.calib-fields {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 9px;
-}
+.calib-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
 label span { display: block; font-size: 11.5px; color: var(--soft); margin-bottom: 4px; }
 input {
   width: 100%;
@@ -682,33 +707,13 @@ input {
   color: var(--ink);
 }
 input:focus { outline: 2px solid var(--teal); border-color: var(--teal); }
-.calib-actions {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-top: 10px;
-}
-.btn-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 12.5px;
-  color: var(--soft);
-  padding: 4px 6px;
-  border-radius: 6px;
-}
+.calib-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; }
+.btn-link { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--soft); padding: 4px 6px; border-radius: 6px; }
 .btn-link:hover:not(:disabled) { color: #b4281b; background: #fff0ee; }
-.btn-save-sm {
-  padding: 6px 12px;
-  background: #e4f2eb;
-  color: #085e4d;
-  font-size: 12.5px;
-}
+.btn-save-sm { padding: 6px 12px; background: #e4f2eb; color: #085e4d; font-size: 12.5px; }
 .btn-save-sm:hover:not(:disabled) { background: #d3eadf; }
 
-@media (max-width: 960px) {
-  .hero-body, .fund-editor-grid { grid-template-columns: 1fr; }
-}
+@media (max-width: 960px) { .hero-body, .fund-editor-grid { grid-template-columns: 1fr; } }
 @media (max-width: 580px) {
   .editor-hero, .fund-editor-card { padding: 14px; }
   .quick-row { grid-template-columns: 1fr 1fr; }

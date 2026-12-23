@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref, useTemplateRef } from 'vue'
 import { BookOpen, RefreshCw, SlidersHorizontal, LayoutDashboard, X } from '@lucide/vue'
 import { useReport } from './report'
 import { usePortfolio } from './portfolio'
-import { buildDecision, market } from './conditions'
+import { buildAllDecisions, market } from './conditions'
 import PulsePanel from './PulsePanel.vue'
 import FundList from './FundList.vue'
 import FundDetail from './FundDetail.vue'
@@ -23,7 +23,7 @@ const {
 } = usePortfolio()
 
 const overview = computed(() => market(data.value?.pulse, now.value, error.value))
-const rows = computed(() => data.value?.funds.map(f => buildDecision(f, overview.value, remoteHoldings.value)) ?? [])
+const rows = computed(() => data.value ? buildAllDecisions(data.value.funds, overview.value, remoteHoldings.value, data.value.cashPool ?? 0) : [])
 const chosen = computed(() => rows.value.find(row => row.fund.code === current.value?.code) ?? rows.value[0])
 const guide = useTemplateRef<HTMLDialogElement>('guide')
 const detail = useTemplateRef<HTMLElement>('detail')
@@ -95,6 +95,7 @@ function choose(code: string) {
       v-if="data && page === 'holdings'"
       :funds="data.funds"
       :rows="rows"
+      :default-cash-pool="data.cashPool ?? 0"
       :token="token"
       :has-token="hasToken"
       :remote-holdings="remoteHoldings"
@@ -136,11 +137,11 @@ function choose(code: string) {
     <h2>今日买卖规则说明</h2>
     <p>页面直接基于 GitHub 仓库中 <code>backend/holdings.json</code> 的真实持仓给出今日操作结论，同时保留下方 1 万元基准回测。在顶部「持仓编辑」配置一次最小权限 GitHub Token 后，即可直接记随机定投或校准持仓并同步到云端。</p>
 
-    <h3>一、实盘持仓决策逻辑（绝不割肉 + 盈利后自动保护）</h3>
+    <h3>一、三态滞回风控（绝不带亏卖出 + 利润保护）</h3>
     <ol>
-      <li><strong>亏损状态（现值 &lt; 成本，绝不割肉）：</strong>净值低于 20 日线 → <strong>躺平持有 · 严禁补仓</strong>（随机定投先攒现金）；净值站上 20 日线且均线拐平或连站 3 日 → <strong>企稳可补仓</strong>；20 日线高于 60 日线且连站 5 日 → <strong>趋势转强 · 积极补仓</strong>。</li>
-      <li><strong>盈利状态（回本转盈后自动激活）：</strong>趋势健康 → <strong>继续持有</strong>；从盈利后阶段高点回撤 ≥ 15% → <strong>盈利回撤 · 止盈一半</strong>；20 日线跌破 60 日线 → <strong>趋势转弱 · 落袋清仓</strong>。</li>
-      <li><strong>空仓状态：</strong>20 日线高于 60 日线且净值站上 20 日线 → <strong>建议买入</strong>；其余情况 → <strong>观望不买</strong>。</li>
+      <li><strong>LOSS 亏损解套期（扣费净收益 &lt; 0%）：</strong>绝不卖出。仅当净值连站 MA20 ≥ 3 日 <strong>且</strong> MA20 五日斜率向上 <strong>且</strong> 偏离 ≤ 2σ20 时触发<strong>企稳可补仓</strong>（现金池 10%，高波动减半）；MA20 &gt; MA60 且连站 5 日触发<strong>趋势转强 · 积极补仓</strong>（20%）。每轮站上周期最多补 1+1 次，单日合计 ≤ 30% 现金池，按 20 日相对强弱排序。</li>
+      <li><strong>PENDING 回本观察期（0% ≤ 扣费净收益 &lt; +10%）：</strong>不卖也不折腾，防回本线附近来回抖动或扣费倒亏。</li>
+      <li><strong>ARMED 利润保护期（扣费净收益 ≥ +10% 永久武装，校准不清零）：</strong>所有卖出强制要求<strong>扣费净利润 ≥ +3% 成本</strong>且跳过未满 7 天（1.5% 档）份额——净利回落至 +3%~+6% 且破 MA20 → <strong>盈利保本清仓</strong>；峰值利润 ≥ 20% 成本且回吐至一半 → <strong>止盈一半</strong>；MA20 ≤ MA60 连续 2 日 → <strong>趋势转弱落袋清仓</strong>。</li>
     </ol>
 
     <h3>二、盘中前十大重仓（含港股）+ ETF 融合估算与 40 日验证</h3>

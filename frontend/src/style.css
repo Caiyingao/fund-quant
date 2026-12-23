@@ -179,6 +179,14 @@ small, .caption, .heading span, footer { font-size: 12px; color: var(--soft); }
 .live-move { font-size: 14px; font-weight: 620; }
 .live-move small { font-size: 12px; color: var(--soft); font-weight: 400; }
 .decision-reason { font-size: 13.5px; color: #2b443d; line-height: 1.6; }
+.alloc-note {
+  margin-top: 7px;
+  font-size: 12px;
+  color: #095d4b;
+  background: #e1f5ec;
+  padding: 6px 10px;
+  border-radius: 8px;
+}
 .decision-sub { font-size: 12px; color: #6e598c; margin-top: 6px; }
 .drift-warn {
   display: flex;

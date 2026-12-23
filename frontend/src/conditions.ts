@@ -1,5 +1,24 @@
-import { last, pct, type ActionAdvice, type ActionTone, type Fund, type HoldingData, type Pulse, type Snapshot } from './report'
-import { resolveUserHolding, type HoldingsFile } from './portfolio'
+import {
+  last,
+  pct,
+  type ActionAdvice,
+  type ActionTone,
+  type AllocationPlan,
+  type EpisodeState,
+  type Fund,
+  type HoldingData,
+  type HoldingState,
+  type Pulse,
+  type Snapshot,
+} from './report'
+import { analyzeLots, resolveUserHolding, type HoldingsFile } from './portfolio'
+
+const ARM_RETURN_PCT = 10.0
+const SAFE_FLOOR_PCT = 3.0
+const FLOOR_BAND_HIGH_PCT = 6.0
+const HALF_PEAK_PCT = 20.0
+const HALF_KEEP_RATIO = 0.50
+const DOWN_CONFIRM_DAYS = 2
 
 export const shortNames: Record<string, string> = {
   '024481': '财通品质甄选 C',
@@ -13,111 +32,248 @@ export function evaluateAction(params: {
   nav: number
   ma20: number
   ma60: number
-  prevMa20: number
+  ma20FiveAgo: number
   ma20Streak: number
   fullStreak: number
+  downStreak: number
+  sigma20Pct: number | null
+  volRegime: string
   shares: number
+  cost: number
+  netProfit: number
+  netReturnPct: number | null
+  armed: boolean
+  peakProfit: number
+  halfDone: boolean
+  episodeId: number
+  savedEpisode: EpisodeState
+  freeShares: number
+  fee05Shares: number
+  fee15Shares: number
+  fee15Unlock: string | null
   extraCash: number
-  returnPct: number | null
-  peakNav: number
   locked: boolean
 }): ActionAdvice {
-  const { nav, ma20, ma60, prevMa20, ma20Streak, fullStreak, shares, extraCash, returnPct, peakNav, locked } = params
+  const {
+    nav, ma20, ma60, ma20FiveAgo, ma20Streak, fullStreak, downStreak,
+    sigma20Pct, volRegime, shares, cost, netProfit, netReturnPct,
+    armed, peakProfit, halfDone, episodeId, savedEpisode,
+    freeShares, fee05Shares, fee15Shares, fee15Unlock, extraCash, locked,
+  } = params
+
   const up = ma20 > ma60
   const above20 = nav > ma20
+  const dev20Pct = (nav / ma20 - 1) * 100
+  const maxDevPct = Math.max(2.0, 2.0 * (sigma20Pct ?? 2.5))
+  const devOk = dev20Pct <= maxDevPct
+  const slopeOk = ma20 >= ma20FiveAgo
+
+  const epSame = savedEpisode && savedEpisode.id === episodeId
+  const epBuys = epSame ? savedEpisode.buys : 0
+  const epAddDone = epSame ? savedEpisode.addDone : false
+  const epLastNav = epSame ? savedEpisode.lastNav : 0
+
+  const sellLotNote = () => {
+    const parts: string[] = []
+    if (freeShares > 0) parts.push(`免赎回费 ${freeShares.toFixed(2)} 份`)
+    if (fee05Shares > 0) parts.push(`0.5%档 ${fee05Shares.toFixed(2)} 份`)
+    if (fee15Shares > 0) {
+      parts.push(`1.5%档 ${fee15Shares.toFixed(2)} 份暂不卖${fee15Unlock ? `（${fee15Unlock} 满7天后再卖）` : '（满7天后再卖）'}`)
+    }
+    return parts.join('；')
+  }
 
   if (shares > 0) {
-    const isProfit = returnPct !== null && returnPct >= 0
-    if (!isProfit) {
-      if (up && above20 && fullStreak >= 5) {
-        return {
-          action: '趋势转强 · 积极补仓',
-          tone: 'add',
-          reason: '20 日线高于 60 日线且连续 5 日站稳 20 日线上方，右侧趋势确立，可把攒下的定投打入加速解套',
+    const effectiveArmed = armed || (netReturnPct !== null && netReturnPct >= ARM_RETURN_PCT)
+    const effectivePeak = effectiveArmed ? Math.max(peakProfit || 0, netProfit) : (peakProfit || 0)
+    const safeFloor = (SAFE_FLOOR_PCT / 100) * cost
+    const floorHi = (FLOOR_BAND_HIGH_PCT / 100) * cost
+    const halfPeakReq = (HALF_PEAK_PCT / 100) * cost
+    const sellable = freeShares + fee05Shares
+
+    if (effectiveArmed) {
+      if (netProfit >= safeFloor && sellable > 0) {
+        if (downStreak >= DOWN_CONFIRM_DAYS) {
+          return {
+            state: 'ARMED',
+            action: '趋势转弱 · 落袋清仓',
+            tone: 'sell',
+            dcaTier: null,
+            reason: `已武装且 20 日线连续 ${downStreak} 日低于 60 日线，扣费净盈利 +¥${netProfit.toFixed(2)}（≥3%安全垫），落袋清仓。份额：${sellLotNote()}`,
+          }
         }
-      }
-      if (above20 && (ma20 >= prevMa20 || ma20Streak >= 3)) {
-        return {
-          action: '企稳可补仓',
-          tone: 'buy',
-          reason: `净值已站上 20 日线且短期趋势企稳（连续站上 ${ma20Streak} 日），可分批补仓拉低成本，不再盲接飞刀`,
+        if (netProfit <= floorHi && !above20) {
+          return {
+            state: 'ARMED',
+            action: '盈利保本 · 落袋清仓',
+            tone: 'sell',
+            dcaTier: null,
+            reason: `盈利回落至保本保护带（扣费净利 +¥${netProfit.toFixed(2)}，占成本 ${netReturnPct?.toFixed(1) ?? '—'}%）且跌破 20 日线，趁仍盈利落袋清仓。份额：${sellLotNote()}`,
+          }
         }
-      }
-      if (above20) {
+        if (!halfDone && effectivePeak >= halfPeakReq && netProfit <= HALF_KEEP_RATIO * effectivePeak) {
+          return {
+            state: 'ARMED',
+            action: '盈利回撤 · 止盈一半',
+            tone: 'reduce',
+            dcaTier: null,
+            reason: `盈利自峰值 ¥${effectivePeak.toFixed(0)} 回吐至 ¥${netProfit.toFixed(0)}（触及 50% 利润保护线），先止盈一半锁住利润。优先赎回免赎回费份额（${sellLotNote()}）`,
+          }
+        }
+      } else if (netProfit < safeFloor) {
         return {
-          action: '企稳观察 · 暂缓补',
+          state: 'ARMED',
+          action: '保本观察 · 暂不割肉',
           tone: 'hold',
-          reason: '净值刚站上 20 日线但均线仍向下，待连续站稳 3 日或 20 日线拐平后再补仓',
+          dcaTier: null,
+          reason: `曾进入盈利保护，但当前扣费净利（${netProfit >= 0 ? '+' : ''}${netProfit.toFixed(2)}元）已低于 3% 安全垫，遵守铁律绝不带亏卖出，暂持有观察`,
         }
       }
-      const gapPct = (ma20 / nav - 1) * 100
+
+      if (!above20) {
+        return {
+          state: 'ARMED',
+          action: '盈利持有观察',
+          tone: 'hold',
+          dcaTier: null,
+          reason: `已武装（峰值利润 ¥${effectivePeak.toFixed(0)}），净值暂回落至 20 日线下方，暂不加仓，盯紧保本线与 20/60 均线`,
+        }
+      }
+      if (up && fullStreak >= 5 && extraCash > 0 && netProfit >= safeFloor + 0.03 * cost && !epAddDone) {
+        return {
+          state: 'ARMED',
+          action: '建议加仓',
+          tone: 'add',
+          dcaTier: 'strong',
+          reason: '已盈利且远离保本线，连续 5 日站稳 20/60 均线上方，可按资金池计划加仓',
+        }
+      }
       return {
-        action: '躺平持有 · 严禁补仓',
-        tone: 'wait',
-        reason: `当前亏损不割肉，但净值仍在 20 日线下方（差 +${gapPct.toFixed(1)}% 站上），严禁半山腰抄底，随机定投先攒现金`,
+        state: 'ARMED',
+        action: '继续持有',
+        tone: 'hold',
+        dcaTier: null,
+        reason: `利润保护已武装（当前扣费净利 +¥${netProfit.toFixed(0)} / 峰值 ¥${effectivePeak.toFixed(0)}），趋势健康继续持有`,
       }
     }
 
-    if (!up) {
+    if (netReturnPct !== null && netReturnPct >= 0) {
       return {
-        action: '趋势转弱 · 落袋清仓',
-        tone: 'sell',
-        reason: '已回本转盈且 20 日线跌破 60 日线，按右侧趋势纪律落袋为安',
+        state: 'PENDING',
+        action: '回本观察 · 暂不卖出',
+        tone: 'hold',
+        dcaTier: null,
+        reason: `已小幅回本（扣费净收益 +${netReturnPct.toFixed(2)}%），尚未达 +${ARM_RETURN_PCT}% 利润武装线，防止回本线附近来回抖动，先持有不动`,
       }
     }
-    if (peakNav > 0) {
-      const ddPct = (nav / peakNav - 1) * 100
-      if (ddPct <= -15.0) {
+
+    // LOSS state
+    if (!above20) {
+      const gapPct = (ma20 / nav - 1) * 100
+      return {
+        state: 'LOSS',
+        action: '躺平持有 · 严禁补仓',
+        tone: 'wait',
+        dcaTier: null,
+        reason: `亏损不割肉，净值仍在 20 日线下方（差 +${gapPct.toFixed(1)}% 站上），严禁半山腰抄底，随机定投先入现金池`,
+      }
+    }
+
+    if (up && fullStreak >= 5) {
+      if (epAddDone) {
         return {
-          action: '盈利回撤 · 止盈一半',
-          tone: 'reduce',
-          reason: `已从盈利期高点回撤 ${Math.abs(ddPct).toFixed(1)}%（触及 15% 保护线），先止盈一半锁住利润`,
+          state: 'LOSS',
+          action: '本轮已加 · 持有等待',
+          tone: 'hold',
+          dcaTier: null,
+          reason: '本轮站上周期的趋势转强补仓已执行过，遵守冷却纪律不再重复追补',
         }
       }
-    }
-    if (!above20) {
-      return {
-        action: '持有观察',
-        tone: 'hold',
-        reason: '盈利多头但净值暂回落至 20 日线下方，暂不加仓，盯紧 15% 回撤保护线与 20/60 均线',
+      if (epLastNav > 0 && nav < epLastNav) {
+        return {
+          state: 'LOSS',
+          action: '企稳观察 · 暂缓补',
+          tone: 'hold',
+          dcaTier: null,
+          reason: `当前净值低于本轮上次补仓净值（${epLastNav.toFixed(4)}），只在上涨确认中加仓`,
+        }
       }
-    }
-    if (extraCash > 0 && fullStreak >= 5) {
+      if (!devOk) {
+        return {
+          state: 'LOSS',
+          action: '偏离过大 · 等回踩',
+          tone: 'hold',
+          dcaTier: null,
+          reason: `趋势转强但净值高于 20 日线 ${dev20Pct.toFixed(1)}%（超过 2σ20 阈值 ${maxDevPct.toFixed(1)}%），避免脉冲追高，等回踩再补`,
+        }
+      }
+      const volNote = volRegime === '高波动' ? '（高波动状态，建议金额减半）' : ''
       return {
-        action: '建议加仓',
+        state: 'LOSS',
+        action: '趋势转强 · 积极补仓',
         tone: 'add',
-        reason: '盈利趋势健康且连续 5 日站稳 20 日线上方，可动用预留资金加仓',
+        dcaTier: 'strong',
+        reason: `20 日线高于 60 日线且连续 5 日站稳 20 日线上方，未过热偏离，可动用现金池 20% 加速解套${volNote}`,
       }
     }
+
+    if (ma20Streak >= 3 && slopeOk) {
+      if (epBuys >= 1) {
+        return {
+          state: 'LOSS',
+          action: '本轮已补 · 等趋势转强',
+          tone: 'hold',
+          dcaTier: null,
+          reason: '本轮站上 20 日线周期的企稳补仓已用完，等 20/60 金叉连站 5 日再考虑二次加仓',
+        }
+      }
+      if (!devOk) {
+        return {
+          state: 'LOSS',
+          action: '偏离过大 · 等回踩',
+          tone: 'hold',
+          dcaTier: null,
+          reason: `已连续站上 20 日线 ${ma20Streak} 日，但偏离达 +${dev20Pct.toFixed(1)}%（超 2σ20 阈值 ${maxDevPct.toFixed(1)}%），防假反弹追高`,
+        }
+      }
+      const volNote = volRegime === '高波动' ? '（高波动状态，建议金额减半）' : ''
+      return {
+        state: 'LOSS',
+        action: '企稳可补仓',
+        tone: 'buy',
+        dcaTier: 'stable',
+        reason: `净值连续 ${ma20Streak} 日站上 20 日线且 20 日线 5 日斜率拐平向上、未过热偏离，可动用现金池 10% 试探补仓${volNote}`,
+      }
+    }
+
+    const missing: string[] = []
+    if (ma20Streak < 3) missing.push(`连站 20 日线仅 ${ma20Streak}/3 日`)
+    if (!slopeOk) missing.push('20 日线 5 日斜率仍向下')
     return {
-      action: '继续持有',
+      state: 'LOSS',
+      action: '企稳观察 · 暂缓补',
       tone: 'hold',
-      reason: '已盈利且趋势多头站稳 20 日线，坐稳拿住主升浪',
+      dcaTier: null,
+      reason: `净值暂在 20 日线上方，但${missing.join('且')}，防死猫跳暂不补仓`,
     }
   }
 
-  if (up && above20 && !locked) {
+  if (up && above20 && ma20Streak >= 3 && slopeOk && devOk && !locked) {
     return {
+      state: 'EMPTY',
       action: '建议买入',
       tone: 'buy',
-      reason: '20 日线高于 60 日线且净值站上 20 日线，可首次建仓半数预算',
+      dcaTier: 'stable',
+      reason: '趋势多头、连续 3 日站稳 20 日线且均线走平向上、未过热偏离，可首次建仓',
     }
   }
   if (locked) {
-    return {
-      action: '观望不买',
-      tone: 'wait',
-      reason: '刚完成赎回，处于等待期内暂不建仓',
-    }
+    return { state: 'EMPTY', action: '观望不买', tone: 'wait', dcaTier: null, reason: '刚完成赎回，处于等待期内暂不建仓' }
   }
-  return {
-    action: '观望不买',
-    tone: 'wait',
-    reason: '尚未同时满足 20 日线高于 60 日线且净值站上 20 日线，继续观望',
-  }
+  return { state: 'EMPTY', action: '观望不买', tone: 'wait', dcaTier: null, reason: '尚未满足多头企稳入场条件，继续观望' }
 }
 
-export function evaluateTentative(fund: Fund, holding: HoldingData, move: number): ActionAdvice {
+export function evaluateTentative(fund: Fund, holding: HoldingData, move: number, evalDay: string): ActionAdvice {
   const series = fund.series
   const lastRow = series[series.length - 1]
   const nav = lastRow[1] * (1 + move / 100)
@@ -125,6 +281,7 @@ export function evaluateTentative(fund: Fund, holding: HoldingData, move: number
   const sum59 = series.slice(-59).reduce((acc, r) => acc + r[1], 0)
   const fast = (sum19 + nav) / 20
   const slow = (sum59 + nav) / 60
+  const ma20FiveAgo = series.length >= 5 ? series[series.length - 5][2] : series[0][2]
   let ma20Streak = 0
   if (nav > fast) {
     ma20Streak = 1
@@ -141,20 +298,42 @@ export function evaluateTentative(fund: Fund, holding: HoldingData, move: number
       fullStreak++
     }
   }
-  const estReturn = holding.shares > 0 && holding.cost > 0
-    ? ((holding.shares * nav) / holding.cost - 1) * 100
-    : holding.returnPct
+  let downStreak = 0
+  if (fast <= slow) {
+    downStreak = 1
+    for (const r of series.slice(-4).reverse()) {
+      if (!(r[2] <= r[3])) break
+      downStreak++
+    }
+  }
+  let epId = fund.episodeId ?? 0
+  if (nav > fast && !(lastRow[1] > lastRow[2])) epId += 1
+
+  const lotMetrics = analyzeLots(fund.code, holding.lots, nav, evalDay)
   return evaluateAction({
     nav,
     ma20: fast,
     ma60: slow,
-    prevMa20: lastRow[2],
+    ma20FiveAgo,
     ma20Streak,
     fullStreak,
-    shares: holding.shares,
+    downStreak,
+    sigma20Pct: fund.volatility?.sigma20 ?? null,
+    volRegime: fund.volatility?.regime ?? '正常波动',
+    shares: lotMetrics.shares,
+    cost: lotMetrics.cost,
+    netProfit: lotMetrics.netProfit,
+    netReturnPct: lotMetrics.netReturnPct,
+    armed: holding.armed,
+    peakProfit: holding.peakProfit,
+    halfDone: holding.halfDone,
+    episodeId: epId,
+    savedEpisode: holding.episode,
+    freeShares: lotMetrics.freeShares,
+    fee05Shares: lotMetrics.fee05Shares,
+    fee15Shares: lotMetrics.fee15Shares,
+    fee15Unlock: lotMetrics.fee15UnlockDate,
     extraCash: holding.extraCash,
-    returnPct: estReturn,
-    peakNav: Math.max(holding.peakNav || nav, nav),
     locked: fund.locked,
   })
 }
@@ -209,10 +388,13 @@ export interface DecisionRow {
   fullStreak: number
   holding: HoldingData
   holdingLabel: string
+  state: HoldingState
   isLossMode: boolean
   action: string
   shortAction: string
   tone: ActionTone
+  dcaTier: 'stable' | 'strong' | null
+  allocation: AllocationPlan
   reason: string
   sourceTag: string
   isLiveDecision: boolean
@@ -231,8 +413,14 @@ const shortActionLabel = (action: string) => {
   const map: Record<string, string> = {
     '躺平持有 · 严禁补仓': '躺平 · 禁补',
     '企稳观察 · 暂缓补': '企稳观察',
+    '偏离过大 · 等回踩': '偏离等回踩',
+    '本轮已补 · 等趋势转强': '本轮已补',
+    '本轮已加 · 持有等待': '本轮已加',
     '趋势转强 · 积极补仓': '积极补仓',
+    '回本观察 · 暂不卖出': '回本观察',
+    '保本观察 · 暂不割肉': '保本观察',
     '盈利回撤 · 止盈一半': '止盈一半',
+    '盈利保本 · 落袋清仓': '保本清仓',
     '趋势转弱 · 落袋清仓': '落袋清仓',
   }
   return map[action] ?? action
@@ -250,7 +438,7 @@ export function describeTriggers(fund: Fund, nav: number, fast: number, slow: nu
     crossHint = '20/60 均线处于稳固多头区，单日不易死叉'
     triggerSummary = nav > fast ? '多头已站稳 MA20' : `距站上 MA20 差 ${pct(standMa20Pct, 1)}`
   } else if (cross2060Pct > 20) {
-    crossHint = '20/60 均线仍在空头区，先盯紧能否站上 20 日线企稳'
+    crossHint = '20/60 均线仍在空头区，先盯紧能否连站 3 日 20 日线企稳'
     triggerSummary = `距企稳(MA20)差 ${pct(standMa20Pct, 1)}`
   } else if (fast <= slow) {
     crossHint = cross2060Pct <= 0
@@ -277,103 +465,175 @@ export function describeLongMA(fund: Fund) {
   return { longMaLabel: `${labelPrefix}中位 ${pct(dev, 1)}`, longMaTone: 'mid' as const }
 }
 
-export function buildDecision(fund: Fund, marketState: Market, remoteHoldings: HoldingsFile | null): DecisionRow {
-  const [, nav, fast, slow] = last(fund)
-  const prev = fund.series[fund.series.length - 2]
-  let ma20Streak = 0
-  for (const r of fund.series.slice(-5).reverse()) {
-    if (!(r[1] > r[2])) break
-    ma20Streak++
-  }
-  let fullStreak = 0
-  for (const r of fund.series.slice(-5).reverse()) {
-    if (!(r[1] > r[2] && r[2] > r[3])) break
-    fullStreak++
-  }
+export function buildAllDecisions(
+  funds: Fund[],
+  marketState: Market,
+  remoteHoldings: HoldingsFile | null,
+  defaultCashPool: number,
+): DecisionRow[] {
+  const cashPool = remoteHoldings?.cashPool ?? defaultCashPool ?? 0
+  const rows: DecisionRow[] = funds.map(fund => {
+    const [, nav, fast, slow] = last(fund)
+    const ma20FiveAgo = fund.series.length >= 6 ? fund.series[fund.series.length - 6][2] : fund.series[0][2]
+    let ma20Streak = 0
+    for (const r of fund.series.slice(-5).reverse()) {
+      if (!(r[1] > r[2])) break
+      ma20Streak++
+    }
+    let fullStreak = 0
+    for (const r of fund.series.slice(-5).reverse()) {
+      if (!(r[1] > r[2] && r[2] > r[3])) break
+      fullStreak++
+    }
+    let downStreak = 0
+    for (const r of fund.series.slice(-5).reverse()) {
+      if (!(r[2] <= r[3])) break
+      downStreak++
+    }
 
-  const holding = resolveUserHolding(fund, remoteHoldings)
-  const isLossMode = holding.shares > 0 && holding.returnPct !== null && holding.returnPct < 0
-  const holdingLabel = holding.shares <= 0
-    ? '空仓'
-    : isLossMode
-      ? '亏损解套模式 · 绝不割肉'
-      : '盈利保护模式 · 已开启 15% 回撤止盈'
+    const holding = resolveUserHolding(fund, remoteHoldings)
+    const confirmedAdvice = evaluateAction({
+      nav,
+      ma20: fast,
+      ma60: slow,
+      ma20FiveAgo,
+      ma20Streak,
+      fullStreak,
+      downStreak,
+      sigma20Pct: fund.volatility?.sigma20 ?? null,
+      volRegime: fund.volatility?.regime ?? '正常波动',
+      shares: holding.shares,
+      cost: holding.cost,
+      netProfit: holding.netProfit,
+      netReturnPct: holding.netReturnPct,
+      armed: holding.armed,
+      peakProfit: holding.peakProfit,
+      halfDone: holding.halfDone,
+      episodeId: fund.episodeId ?? 0,
+      savedEpisode: holding.episode,
+      freeShares: holding.freeShares,
+      fee05Shares: holding.fee05Shares,
+      fee15Shares: holding.fee15Shares,
+      fee15Unlock: holding.fee15UnlockDate,
+      extraCash: holding.extraCash,
+      locked: fund.locked,
+    })
 
-  const confirmedAdvice = evaluateAction({
-    nav,
-    ma20: fast,
-    ma60: slow,
-    prevMa20: prev[2],
-    ma20Streak,
-    fullStreak,
-    shares: holding.shares,
-    extraCash: holding.extraCash,
-    returnPct: holding.returnPct,
-    peakNav: holding.peakNav,
-    locked: fund.locked,
+    const snapshot = marketState.rows.find(r => r.code === fund.code)
+    let state: HoldingState = confirmedAdvice.state
+    let action = confirmedAdvice.action
+    let tone: ActionTone = confirmedAdvice.tone
+    let dcaTier = confirmedAdvice.dcaTier
+    let reason = confirmedAdvice.reason
+    let sourceTag = marketState.day > fund.forDay || (marketState.day === fund.forDay && marketState.status === '已收盘')
+      ? '昨收复盘'
+      : '净值已确认'
+    let isLiveDecision = false
+    let estMove: number | null = null
+    let estDayProfit: number | null = null
+
+    if (snapshot?.live && snapshot.estMove !== null && snapshot.estMove !== undefined) {
+      estMove = snapshot.estMove
+      estDayProfit = holding.shares > 0 ? Math.round(holding.amount * (estMove / 100) * 100) / 100 : null
+      const band = snapshot.band ?? 0.3
+      const liveAdvice = evaluateTentative(fund, holding, estMove, marketState.day)
+      const lowAdvice = evaluateTentative(fund, holding, estMove - band, marketState.day)
+      const highAdvice = evaluateTentative(fund, holding, estMove + band, marketState.day)
+      isLiveDecision = true
+      sourceTag = `${marketState.status}估算`
+      state = liveAdvice.state
+      if (lowAdvice.action !== liveAdvice.action || highAdvice.action !== liveAdvice.action) {
+        action = '临界核对'
+        tone = 'pause'
+        dcaTier = null
+        reason = `盘中估算 ${pct(estMove)}（保守误差带 ±${band.toFixed(2)}%）跨越边界（可能为「${lowAdvice.action}」或「${highAdvice.action}」），请结合临界值人工核对`
+      } else {
+        action = liveAdvice.action
+        tone = liveAdvice.tone
+        dcaTier = liveAdvice.dcaTier
+        reason = liveAdvice.reason
+      }
+    } else if (marketState.current && snapshot) {
+      sourceTag = `${marketState.status}暂停`
+    }
+
+    const isLossMode = state === 'LOSS'
+    const holdingLabel = state === 'EMPTY'
+      ? '空仓'
+      : state === 'ARMED'
+        ? `ARMED 利润保护已武装 · 峰值利润 ¥${holding.peakProfit.toFixed(0)}`
+        : state === 'PENDING'
+          ? 'PENDING 回本观察期（达 +10% 净收益武装）'
+          : 'LOSS 亏损解套期 · 绝不割肉'
+
+    const { ma20Hint, crossHint, triggerSummary } = describeTriggers(fund, nav, fast, slow)
+    const { longMaLabel, longMaTone } = describeLongMA(fund)
+
+    return {
+      fund,
+      name: shortNames[fund.code] ?? fund.name,
+      nav,
+      fast,
+      slow,
+      ma20Streak,
+      fullStreak,
+      holding,
+      holdingLabel,
+      state,
+      isLossMode,
+      action,
+      shortAction: shortActionLabel(action),
+      tone,
+      dcaTier,
+      allocation: {
+        priority: null,
+        costSharePct: 0,
+        cappedByConcentration: false,
+        suggestedPct: 0,
+        suggestedAmount: 0,
+        mom20Pct: fund.mom20Pct ?? 0,
+      },
+      reason,
+      sourceTag,
+      isLiveDecision,
+      estMove,
+      estDayProfit,
+      confirmedAdvice,
+      triggerSummary,
+      ma20Hint,
+      crossHint,
+      longMaLabel,
+      longMaTone,
+      snapshot,
+    }
   })
 
-  const snapshot = marketState.rows.find(r => r.code === fund.code)
-  let action = confirmedAdvice.action
-  let tone: ActionTone = confirmedAdvice.tone
-  let reason = confirmedAdvice.reason
-  let sourceTag = marketState.day > fund.forDay || (marketState.day === fund.forDay && marketState.status === '已收盘')
-    ? '昨收复盘'
-    : '净值已确认'
-  let isLiveDecision = false
-  let estMove: number | null = null
-  let estDayProfit: number | null = null
-
-  if (snapshot?.live && snapshot.estMove !== null && snapshot.estMove !== undefined) {
-    estMove = snapshot.estMove
-    estDayProfit = holding.shares > 0 ? Math.round(holding.amount * (estMove / 100) * 100) / 100 : null
-    const band = snapshot.band ?? 0.3
-    const liveAdvice = evaluateTentative(fund, holding, estMove)
-    const lowAdvice = evaluateTentative(fund, holding, estMove - band)
-    const highAdvice = evaluateTentative(fund, holding, estMove + band)
-    isLiveDecision = true
-    sourceTag = `${marketState.status}估算`
-    if (lowAdvice.action !== liveAdvice.action || highAdvice.action !== liveAdvice.action) {
-      action = '临界核对'
-      tone = 'pause'
-      reason = `盘中估算 ${pct(estMove)}（误差带 ±${band.toFixed(2)}%）跨越边界（可能为「${lowAdvice.action}」或「${highAdvice.action}」），请结合临界值人工核对`
-    } else {
-      action = liveAdvice.action
-      tone = liveAdvice.tone
-      reason = liveAdvice.reason
-    }
-  } else if (marketState.current && snapshot) {
-    sourceTag = `${marketState.status}暂停`
+  // Cross-fund cash pool allocation (priority by signal tier + 20d relative strength, NEVER loss depth)
+  const totalCost = rows.reduce((s, r) => s + r.holding.cost, 0)
+  const candidates: DecisionRow[] = []
+  for (const r of rows) {
+    const share = totalCost > 0 ? r.holding.cost / totalCost : 0
+    r.allocation.costSharePct = Math.round(share * 1000) / 10
+    r.allocation.cappedByConcentration = share >= 0.30 && r.dcaTier !== null
+    if (r.dcaTier && share < 0.30) candidates.push(r)
   }
+  candidates.sort((a, b) => {
+    const tA = a.dcaTier === 'strong' ? 1 : 0
+    const tB = b.dcaTier === 'strong' ? 1 : 0
+    if (tB !== tA) return tB - tA
+    if (b.allocation.mom20Pct !== a.allocation.mom20Pct) return b.allocation.mom20Pct - a.allocation.mom20Pct
+    return a.holding.breakevenPct - b.holding.breakevenPct
+  })
+  let dailyRem = 30.0
+  candidates.forEach((r, idx) => {
+    let base = r.dcaTier === 'strong' ? 20.0 : 10.0
+    if (r.fund.volatility?.regime === '高波动') base *= 0.5
+    const alloc = Math.min(base, dailyRem)
+    dailyRem = Math.max(0, dailyRem - alloc)
+    r.allocation.priority = idx + 1
+    r.allocation.suggestedPct = Math.round(alloc * 10) / 10
+    r.allocation.suggestedAmount = cashPool > 0 ? Math.round(cashPool * alloc) / 100 : 0
+  })
 
-  const { ma20Hint, crossHint, triggerSummary } = describeTriggers(fund, nav, fast, slow)
-  const { longMaLabel, longMaTone } = describeLongMA(fund)
-
-  return {
-    fund,
-    name: shortNames[fund.code] ?? fund.name,
-    nav,
-    fast,
-    slow,
-    ma20Streak,
-    fullStreak,
-    holding,
-    holdingLabel,
-    isLossMode,
-    action,
-    shortAction: shortActionLabel(action),
-    tone,
-    reason,
-    sourceTag,
-    isLiveDecision,
-    estMove,
-    estDayProfit,
-    confirmedAdvice,
-    triggerSummary,
-    ma20Hint,
-    crossHint,
-    longMaLabel,
-    longMaTone,
-    snapshot,
-  }
+  return rows
 }

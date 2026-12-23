@@ -118,6 +118,13 @@ function download() {
         </div>
 
         <p class="decision-reason">{{ row.reason }}</p>
+        <p v-if="row.allocation.priority !== null" class="alloc-note">
+          资金池分配优先级 #{{ row.allocation.priority }}（按 20 日强弱 {{ pct(row.allocation.mom20Pct, 1) }} 排序，成本占比 {{ row.allocation.costSharePct }}%）· 建议动用现金池 <b>{{ row.allocation.suggestedPct }}%</b>
+          <template v-if="row.allocation.suggestedAmount > 0">（约 <b>{{ money(row.allocation.suggestedAmount) }}</b>）</template>
+        </p>
+        <p v-else-if="row.allocation.cappedByConcentration" class="alloc-note">
+          当前成本占比已达 {{ row.allocation.costSharePct }}%（≥ 30% 单只上限），本轮跳过补仓。
+        </p>
         <p v-if="snapshot?.styleDrift && snapshot.driftNote" class="drift-warn">
           <AlertTriangle :size="14" />{{ snapshot.driftNote }}
         </p>
@@ -151,16 +158,17 @@ function download() {
             </b>
           </div>
           <div>
-            <span>{{ row.isLossMode ? '距回本还需涨' : '盈利回撤保护' }}</span>
+            <span>{{ row.isLossMode ? '距回本还需涨' : row.state === 'ARMED' ? '峰值利润保护' : '距 +10% 武装线' }}</span>
             <b v-if="row.isLossMode" class="be-num">+{{ row.holding.breakevenPct.toFixed(1) }}%</b>
-            <b v-else class="up">已开启(-15%)</b>
+            <b v-else-if="row.state === 'ARMED'" class="up">{{ money(row.holding.peakProfit) }}</b>
+            <b v-else class="be-num">待达 +10%</b>
           </div>
         </div>
         <p v-else class="empty-note">
           当前设置为空仓{{ row.holding.extraCash > 0 ? `，预留建仓资金 ${money(row.holding.extraCash)}` : '' }}。趋势转强站上 20 日线时将提示建仓。
         </p>
         <p class="fee-note">
-          基准份额约 {{ row.holding.shares.toFixed(2) }} 份（以 {{ row.holding.asOf }} 净值锚定随每日净值更新）；涉及卖出时请核对支付宝持有天数（未满 7 天 1.5%，财通/南方/广发 7–30 天 0.5%）。
+          分批份额：免赎回费 <b>{{ row.holding.freeShares.toFixed(2) }}</b> 份 · 0.5%档 <b>{{ row.holding.fee05Shares.toFixed(2) }}</b> 份 · 1.5%档 <b>{{ row.holding.fee15Shares.toFixed(2) }}</b> 份{{ row.holding.fee15UnlockDate ? `（${row.holding.fee15UnlockDate} 满7天）` : '' }}。扣费后估算净值 {{ money(row.holding.netValue) }}（净利 {{ signedMoney(row.holding.netProfit) }}）。
         </p>
       </section>
 
@@ -198,9 +206,9 @@ function download() {
         <div class="info-card">
           <div class="info-head"><Compass :size="15" />今日企稳 / 转强临界线（14:45 对照）</div>
           <ul>
-            <li><b>企稳门槛（20 日线）：</b>{{ row.ma20Hint }}</li>
+            <li><b>企稳门槛（严格 AND）：</b>{{ row.ma20Hint }}，且需连站 ≥3 日 + MA20 五日斜率向上 + 偏离 ≤ 2σ20（{{ fund.volatility?.sigma20 ? (2 * fund.volatility.sigma20).toFixed(1) + '%' : '—' }}）</li>
             <li><b>中线趋势（20/60 线）：</b>{{ row.crossHint }}</li>
-            <li><b>站上 20 日线进度：</b>已连续 {{ row.ma20Streak }} / 3 日（满 3 日或均线走平触发企稳可补）</li>
+            <li><b>站上 20 日线进度：</b>已连续 {{ row.ma20Streak }} / 3 日 · 20 日涨幅 {{ pct(fund.mom20Pct ?? 0, 1) }}</li>
           </ul>
         </div>
 
@@ -234,7 +242,7 @@ function download() {
         </summary>
         <p>估算模型：<b>{{ snapshot.method ?? (snapshot.weighted ? '7 只 ETF 指数衰减加权' : '单跟踪 ETF 岭回归') }}</b>。</p>
         <p>
-          近 {{ snapshot.valDays ?? 40 }} 日收盘平均绝对误差 {{ snapshot.closeMAE?.toFixed(3) ?? '—' }} 个百分点，近 20 日误差 {{ snapshot.recentMAE?.toFixed(3) ?? '—' }} 个百分点，P90 扰动带 ±{{ snapshot.band?.toFixed(3) ?? '—' }} 个百分点。
+          近 {{ snapshot.valDays ?? 40 }} 日收盘平均绝对误差 {{ snapshot.closeMAE?.toFixed(3) ?? '—' }} 个百分点，近 20 日误差 {{ snapshot.recentMAE?.toFixed(3) ?? '—' }} 个百分点，保守扰动带 ±{{ snapshot.band?.toFixed(3) ?? '—' }} 个百分点（安全系数 k={{ snapshot.bandMultiplier ?? 1 }}）。
         </p>
         <p v-if="snapshot.tailMAE !== null">
           实测尾盘平均误差 {{ snapshot.tailMAE.toFixed(3) }} 个百分点（共 {{ snapshot.history.length }} 次）。

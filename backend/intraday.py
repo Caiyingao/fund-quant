@@ -1,18 +1,18 @@
-"""Point-in-time hybrid valuation: Top-10 disclosed holdings (A+HK) + ETF decay-weighted ridge with style-drift guard."""
+"""Point-in-time hybrid valuation with quarterly disclosure alignment, 3-source kline fallback, and conservative error bands."""
 import json
 import math
 import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
 import requests
 from xalpha.cons import opendate
 
-from report import FUNDS, ROOT, TZ, evaluate_action
+from report import FUNDS, ROOT, TZ, analyze_lots, evaluate_action, parse_iso_date
 
 PUBLIC = ROOT / "frontend/public"
 BASKET = ("sh515880", "sh588200", "sz159995", "sh515260", "sz159915", "sh510300", "sh512100")
@@ -34,35 +34,6 @@ def to_tencent_symbol(code):
     return "bj" + code
 
 
-def fetch_top10_holdings(fund_code):
-    """Fetch latest disclosed top-10 stock codes and % weights from Eastmoney F10."""
-    if fund_code in FACTORS:
-        return []
-    url = f"https://fundf10.eastmoney.com/FundArchivesDatas.aspx?type=jjcc&code={fund_code}&topline=10"
-    try:
-        r = requests.get(url, headers=EM_HEADERS, timeout=10)
-        r.raise_for_status()
-        m_table = re.search(r"<tbody[^>]*>(.*?)</tbody>", r.text, re.S | re.I)
-        if not m_table:
-            return []
-        result = []
-        for row in re.findall(r"<tr[^>]*>(.*?)</tr>", m_table.group(1), re.S | re.I):
-            tds = [re.sub(r"<[^>]+>", "", td).strip() for td in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S | re.I)]
-            stk = next((x for x in tds if re.fullmatch(r"\d{5,6}", x)), None)
-            pct_str = next((x for x in tds if x.endswith("%")), None)
-            if stk and pct_str:
-                try:
-                    w = float(pct_str.rstrip("%"))
-                    if w > 0:
-                        result.append((to_tencent_symbol(stk), w))
-                except ValueError:
-                    continue
-        return result[:10]
-    except requests.RequestException as err:
-        print(fund_code, "季报重仓拉取失败", type(err).__name__)
-        return []
-
-
 def to_eastmoney_secid(symbol):
     if symbol.startswith("hk"):
         return "116." + symbol[2:]
@@ -71,33 +42,53 @@ def to_eastmoney_secid(symbol):
     return "0." + symbol[2:]
 
 
-def _history_eastmoney(symbol, client):
-    r = client.get(
-        "https://push2his.eastmoney.com/api/qt/stock/kline/get",
-        params={
-            "secid": to_eastmoney_secid(symbol),
-            "fields1": "f1,f2,f3",
-            "fields2": "f51,f53",
-            "klt": 101,
-            "fqt": 1,
-            "lmt": 160,
-            "end": "20500101",
-        },
-        headers=HEADERS,
-        timeout=10,
-    )
-    r.raise_for_status()
-    klines = (r.json().get("data") or {}).get("klines") or []
-    prices = {}
-    for line in klines:
-        parts = line.split(",")
-        if len(parts) >= 2:
-            v = float(parts[1])
-            if math.isfinite(v) and v > 0:
-                prices[parts[0]] = v
-    if not prices:
-        raise ValueError("东财日线为空")
-    return prices
+def estimate_disclosure_date(period_end_str):
+    """Conservative statutory disclosure date for CSRC quarterly fund reports (15 working days after quarter end)."""
+    d = parse_iso_date(period_end_str)
+    if d.month == 3:
+        return date(d.year, 4, 24).isoformat()
+    if d.month == 6:
+        return date(d.year, 7, 24).isoformat()
+    if d.month == 9:
+        return date(d.year, 10, 27).isoformat()
+    return date(d.year + 1, 1, 25).isoformat()
+
+
+def fetch_top10_quarters(fund_code):
+    """Fetch recent 2 disclosed quarters with report end dates to prevent look-ahead bias on quarter transitions."""
+    if fund_code in FACTORS:
+        return []
+    url = f"https://fundf10.eastmoney.com/FundArchivesDatas.aspx?type=jjcc&code={fund_code}&topline=10"
+    try:
+        r = requests.get(url, headers=EM_HEADERS, timeout=10)
+        r.raise_for_status()
+        text = r.text
+        # Pair each quarter header date (截止至：YYYY-MM-DD) with its following tbody
+        blocks = re.findall(r"截止至[：:]\s*<font[^>]*>(\d{4}-\d{2}-\d{2})</font>.*?<tbody[^>]*>(.*?)</tbody>", text, re.S | re.I)
+        quarters = []
+        for end_day, tbody in blocks[:2]:
+            holdings = []
+            for row in re.findall(r"<tr[^>]*>(.*?)</tr>", tbody, re.S | re.I):
+                tds = [re.sub(r"<[^>]+>", "", td).strip() for td in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S | re.I)]
+                stk = next((x for x in tds if re.fullmatch(r"\d{5,6}", x)), None)
+                pct_str = next((x for x in tds if x.endswith("%")), None)
+                if stk and pct_str:
+                    try:
+                        w = float(pct_str.rstrip("%"))
+                        if w > 0:
+                            holdings.append((to_tencent_symbol(stk), w))
+                    except ValueError:
+                        continue
+            if holdings:
+                quarters.append(dict(
+                    periodEnd=end_day,
+                    disclosedAfter=estimate_disclosure_date(end_day),
+                    holdings=holdings[:10],
+                ))
+        return quarters
+    except requests.RequestException as err:
+        print(fund_code, "季报重仓拉取失败", type(err).__name__)
+        return []
 
 
 def _parse_qq_bars(symbol, payload):
@@ -131,6 +122,35 @@ def _history_tencent(symbol, client):
     return _parse_qq_bars(symbol, r.json())
 
 
+def _history_eastmoney(symbol, client):
+    r = client.get(
+        "https://push2his.eastmoney.com/api/qt/stock/kline/get",
+        params={
+            "secid": to_eastmoney_secid(symbol),
+            "fields1": "f1,f2,f3",
+            "fields2": "f51,f53",
+            "klt": 101,
+            "fqt": 1,
+            "lmt": 160,
+            "end": "20500101",
+        },
+        headers={**HEADERS, "Referer": "https://quote.eastmoney.com/"},
+        timeout=10,
+    )
+    r.raise_for_status()
+    klines = (r.json().get("data") or {}).get("klines") or []
+    prices = {}
+    for line in klines:
+        parts = line.split(",")
+        if len(parts) >= 2:
+            v = float(parts[1])
+            if math.isfinite(v) and v > 0:
+                prices[parts[0]] = v
+    if not prices:
+        raise ValueError("东财日线为空")
+    return prices
+
+
 def history(symbol, session=None):
     client = session or requests
     last_err = None
@@ -156,7 +176,6 @@ def parse_stamp(raw_stamp):
 def quotes(symbols):
     unique = sorted(set(symbols))
     result = {}
-    # Query in batches of 30 symbols
     for start in range(0, len(unique), 30):
         batch = unique[start:start + 30]
         try:
@@ -199,9 +218,10 @@ def _eval_ridge(y, x, is_active, lam):
     return beta, errors
 
 
-def fit(fund, prices, top10):
-    """Fit single-ETF (index funds) or hybrid Top-10 + ETF model (active funds) with auto-fallback & drift check."""
-    symbols = FACTORS.get(fund["code"], BASKET)
+def fit(fund, prices, quarters, tail_errors):
+    """Point-in-time Top-10 + ETF hybrid regression with disclosure-date guard and conservative error band."""
+    code = fund["code"]
+    symbols = FACTORS.get(code, BASKET)
     need = TRAIN_WINDOW + VAL_WINDOW + 1
     rows = fund["series"][-need:]
     if len(rows) < need:
@@ -218,67 +238,86 @@ def fit(fund, prices, top10):
     is_active = len(symbols) > 1
     lam = 10.0 if is_active else 5.0
 
-    # Always compute pure ETF baseline first
     beta_etf, errs_etf = _eval_ridge(y, x_etf, is_active, lam)
     mae_etf = float(np.mean(errs_etf))
 
     use_hybrid = False
-    valid_top10 = [(sym, w) for sym, w in top10 if len(prices.get(sym, {})) >= 80]
     chosen_beta, chosen_errors = beta_etf, errs_etf
-    top10_weight_sum = round(sum(w for _, w in valid_top10), 1)
+    latest_q = quarters[0] if quarters else None
+    latest_valid_top10 = [(sym, w) for sym, w in (latest_q["holdings"] if latest_q else []) if len(prices.get(sym, {})) >= 80]
+    top10_weight_sum = round(sum(w for _, w in latest_valid_top10), 1)
     style_drift = False
     drift_note = ""
+    report_age_days = 0
+    if latest_q:
+        report_age_days = sum(1 for d in opendate if latest_q["periodEnd"] < d <= rows[-1][0])
 
-    if is_active and valid_top10 and top10_weight_sum >= 25.0:
-        top10_rets = []
-        ok = True
-        for k in range(1, len(rows)):
-            d_prev, d_cur = rows[k - 1][0], rows[k][0]
-            w_sum, r_sum = 0.0, 0.0
-            for sym, w in valid_top10:
-                pmap = prices[sym]
-                if d_prev in pmap and d_cur in pmap:
-                    r_sum += w * ((pmap[d_cur] / pmap[d_prev] - 1) * 100)
-                    w_sum += w
-            if w_sum < top10_weight_sum * 0.45:
-                ok = False
-                break
-            top10_rets.append(r_sum / w_sum)
-        if ok and len(top10_rets) == len(y):
-            x_top = np.array(top10_rets, dtype=float)[:, None]
-            if np.isfinite(x_top).all():
-                x_hyb = np.hstack([x_top, x_etf])
-                beta_hyb, errs_hyb = _eval_ridge(y, x_hyb, True, 10.0)
-                mae_hyb = float(np.mean(errs_hyb))
-                # Only adopt hybrid when it actually beats pure-ETF 40-day MAE
-                if mae_hyb < mae_etf:
-                    use_hybrid = True
-                    chosen_beta, chosen_errors = beta_hyb, errs_hyb
-                    # Style drift detection: compare recent 15d vs prior 25d error
-                    err_recent15 = float(np.mean(errs_hyb[-15:]))
-                    err_prior25 = float(np.mean(errs_hyb[:25]))
-                    if err_recent15 > max(0.85, err_prior25 * 1.65):
+    # Point-in-time quarter selection for each day in the 100-day window (prevents look-ahead on quarter switches)
+    if is_active and latest_q and latest_valid_top10 and top10_weight_sum >= 25.0:
+        val_days = [rows[k][0] for k in range(TRAIN_WINDOW + 1, len(rows))]
+        post_disclosure_val = sum(1 for d in val_days if d >= latest_q["disclosedAfter"])
+        if post_disclosure_val < 20:
+            drift_note = f"最新季报（{latest_q['periodEnd']}）公布后样本不足 20 日，暂禁用重仓融合防前视偏差"
+        else:
+            top10_rets = []
+            ok = True
+            for k in range(1, len(rows)):
+                d_prev, d_cur = rows[k - 1][0], rows[k][0]
+                # Pick latest quarter whose disclosure date <= d_cur (or fallback to oldest fetched quarter)
+                q_active = next((q for q in quarters if q["disclosedAfter"] <= d_cur), quarters[-1])
+                q_holdings = [(sym, w) for sym, w in q_active["holdings"] if len(prices.get(sym, {})) >= 80]
+                q_w_total = sum(w for _, w in q_holdings)
+                w_sum, r_sum = 0.0, 0.0
+                for sym, w in q_holdings:
+                    pmap = prices[sym]
+                    if d_prev in pmap and d_cur in pmap:
+                        r_sum += w * ((pmap[d_cur] / pmap[d_prev] - 1) * 100)
+                        w_sum += w
+                if q_w_total <= 0 or w_sum < q_w_total * 0.45:
+                    ok = False
+                    break
+                top10_rets.append(r_sum / w_sum)
+            if ok and len(top10_rets) == len(y):
+                x_top = np.array(top10_rets, dtype=float)[:, None]
+                if np.isfinite(x_top).all():
+                    x_hyb = np.hstack([x_top, x_etf])
+                    beta_hyb, errs_hyb = _eval_ridge(y, x_hyb, True, 10.0)
+                    mae_hyb = float(np.mean(errs_hyb))
+                    if mae_hyb < mae_etf:
+                        use_hybrid = True
+                        chosen_beta, chosen_errors = beta_hyb, errs_hyb
+                        err_recent15 = float(np.mean(errs_hyb[-15:]))
+                        err_prior25 = float(np.mean(errs_hyb[:25]))
+                        if err_recent15 > max(0.85, err_prior25 * 1.65):
+                            style_drift = True
+                            drift_note = f"近 15 日重仓拟合误差放大（{err_recent15:.2f}% vs 前期 {err_prior25:.2f}%），疑似季中调仓"
+                    else:
                         style_drift = True
-                        drift_note = f"近 15 日重仓拟合误差放大（{err_recent15:.2f}% vs 前期 {err_prior25:.2f}%），疑似季中调仓"
-                else:
-                    style_drift = True
-                    drift_note = "季报重仓拟合不如 ETF 篮子，已自动降级为纯 ETF 回归（疑似已大幅换仓）"
+                        drift_note = "季报重仓拟合不如 ETF 篮子，已自动降级为纯 ETF 回归（疑似大幅换仓）"
 
     mae = float(np.mean(chosen_errors))
     recent_mae = float(np.mean(chosen_errors[-20:]))
     baseline = float(np.mean(np.abs(y[-VAL_WINDOW:])))
-    band = max(0.3, float(np.quantile(chosen_errors, 0.9)))
+    p90_40 = float(np.quantile(chosen_errors, 0.9))
+    p90_20 = float(np.quantile(chosen_errors[-20:], 0.9))
+    p90_tail = float(np.quantile(tail_errors, 0.9)) if len(tail_errors) >= 10 else 0.0
+    # Conservative multiplier k=1.3 for HK 16:00 close mismatch (016874), drift, or stale quarter (>60 trading days)
+    has_hk = any(sym.startswith("hk") for sym, _ in latest_valid_top10)
+    needs_margin = style_drift or has_hk or (is_active and report_age_days > 60)
+    k = 1.3 if needs_margin else 1.0
+    band = max(0.3, p90_40, p90_20, p90_tail) * k
+
     quality = "低" if mae > 1.5 or recent_mae > 1.65 or mae >= 0.8 * baseline else "中"
-    if mae <= 0.5 and recent_mae <= 0.6 and quality != "低":
+    if mae <= 0.5 and recent_mae <= 0.6 and not needs_margin and quality != "低":
         quality = "较高"
     method = (
-        f"前十大重仓({top10_weight_sum:.0f}%) + 7只ETF 融合加权"
-        if use_hybrid
+        f"前十大重仓({top10_weight_sum:.0f}%·{latest_q['periodEnd']}) + 7只ETF 融合"
+        if use_hybrid and latest_q
         else ("7只ETF 指数衰减加权" if is_active else "单跟踪ETF 岭回归")
     )
     return dict(
         symbols=symbols,
-        top10=valid_top10 if use_hybrid else [],
+        top10=latest_valid_top10 if use_hybrid else [],
         top10WeightSum=top10_weight_sum,
         useHybrid=use_hybrid,
         beta=chosen_beta,
@@ -290,19 +329,21 @@ def fit(fund, prices, top10):
             method=method,
             styleDrift=style_drift,
             driftNote=drift_note,
+            bandMultiplier=k,
+            reportAgeDays=report_age_days,
             quality=quality,
             band=round(band, 3),
         ),
     )
 
 
-def decide_holding(fund, move):
-    """Evaluate no-loss-cutting / profit-protected holding action under today's tentative move."""
+def decide_holding(fund, move, eval_day):
+    """Evaluate 3-state fee-aware decision under today's tentative move."""
     series = fund["series"]
     nav = series[-1][1] * (1 + move / 100)
     fast = (sum(r[1] for r in series[-19:]) + nav) / 20
     slow = (sum(r[1] for r in series[-59:]) + nav) / 60
-    prev_ma20 = series[-1][2]
+    ma20_5d = series[-5][2] if len(series) >= 5 else series[0][2]
     ma20_streak = 0
     if nav > fast:
         ma20_streak = 1
@@ -317,23 +358,46 @@ def decide_holding(fund, move):
             if not (r[1] > r[2] > r[3]):
                 break
             full_streak += 1
+    down_streak = 0
+    if fast <= slow:
+        down_streak = 1
+        for r in reversed(series[-4:]):
+            if not (r[2] <= r[3]):
+                break
+            down_streak += 1
+
+    ep_id = int(fund.get("episodeId", 0))
+    if nav > fast and not (series[-1][1] > series[-1][2]):
+        ep_id += 1
+
     holding = fund.get("holding") or {}
-    shares = float(holding.get("shares", 0))
-    cost = float(holding.get("cost", 0))
-    extra_cash = float(holding.get("extraCash", 0))
-    peak_nav = max(float(holding.get("peakNav") or nav), nav)
-    est_return = ((shares * nav / cost - 1) * 100) if shares > 0 and cost > 0 else holding.get("returnPct")
+    lots = holding.get("lots") or []
+    lot_metrics = analyze_lots(fund["code"], lots, nav, eval_day)
+    vol = fund.get("volatility") or {}
     result = evaluate_action(
         nav=nav,
         ma20=fast,
         ma60=slow,
-        prev_ma20=prev_ma20,
+        ma20_5d_ago=ma20_5d,
         ma20_streak=ma20_streak,
         full_streak=full_streak,
-        shares=shares,
-        extra_cash=extra_cash,
-        return_pct=est_return,
-        peak_nav=peak_nav,
+        down_streak=down_streak,
+        sigma20_pct=vol.get("sigma20"),
+        vol_regime=vol.get("regime"),
+        shares=lot_metrics["shares"],
+        cost=lot_metrics["cost"],
+        net_profit=lot_metrics["netProfit"],
+        net_return_pct=lot_metrics["netReturnPct"],
+        armed=bool(holding.get("armed", False)),
+        peak_profit=float(holding.get("peakProfit", 0.0)),
+        half_done=bool(holding.get("halfDone", False)),
+        episode_id=ep_id,
+        saved_episode=holding.get("episode"),
+        free_shares=lot_metrics["freeShares"],
+        fee05_shares=lot_metrics["fee05Shares"],
+        fee15_shares=lot_metrics["fee15Shares"],
+        fee15_unlock=lot_metrics["fee15UnlockDate"],
+        extra_cash=float(holding.get("extraCash", 0.0)),
         locked=bool(fund.get("locked", False)),
     )
     return result["action"], result["tone"], result["reason"]
@@ -378,7 +442,6 @@ def assess(fund, model, prices, ticks, now, session):
 
     etf_moves = [ticks[s][1] for s in symbols]
     if model["useHybrid"]:
-        # Compute weighted live return across fresh top-10 stock quotes (tolerates HK market holidays)
         w_sum, r_sum = 0.0, 0.0
         fresh_stamps = [etf_oldest]
         for sym, w in model["top10"]:
@@ -386,7 +449,6 @@ def assess(fund, model, prices, ticks, now, session):
             if not tk:
                 continue
             age = (now - tk[0]).total_seconds()
-            # HK stocks can lag slightly on midday break; require same day and <= 180s during active trade
             if tk[0].date() == now.date() and 0 <= age <= 180:
                 r_sum += w * tk[1]
                 w_sum += w
@@ -413,9 +475,10 @@ def assess(fund, model, prices, ticks, now, session):
         item["reason"] = "历史拟合误差较大"
     else:
         band = diagnostics["band"]
-        signal, tone, reason = decide_holding(fund, move)
-        if any(decide_holding(fund, move + delta)[0] != signal for delta in (-band, band)):
-            item["reason"] = f"估算涨跌 {move:+.2f}%（误差带 ±{band:.2f}%）跨越触发边界，请结合临界值人工核对"
+        eval_day = now.date().isoformat()
+        signal, tone, reason = decide_holding(fund, move, eval_day)
+        if any(decide_holding(fund, move + delta, eval_day)[0] != signal for delta in (-band, band)):
+            item["reason"] = f"估算涨跌 {move:+.2f}%（保守误差带 ±{band:.2f}%）跨越触发边界，请结合临界值人工核对"
         else:
             item.update(signal=signal, tone=tone, reason=reason)
     return item, move
@@ -455,16 +518,24 @@ def publish():
     ledger = json.loads(state.read_text()) if state and state.exists() else {}
 
     with ThreadPoolExecutor(max_workers=3) as pool:
-        top10_map = dict(zip([f["code"] for f in funds], pool.map(fetch_top10_holdings, [f["code"] for f in funds])))
-    stock_symbols = sorted({sym for lst in top10_map.values() for sym, _ in lst} - set(BASKET))
+        quarters_map = dict(zip([f["code"] for f in funds], pool.map(fetch_top10_quarters, [f["code"] for f in funds])))
+    stock_symbols = sorted(
+        {sym for qs in quarters_map.values() for q in qs for sym, _ in q["holdings"]} - set(BASKET)
+    )
     all_symbols = list(BASKET) + stock_symbols
     prices = {}
     with requests.Session() as http:
         for sym in all_symbols:
             prices[sym] = history(sym, http)
-            time.sleep(0.06)
+            time.sleep(0.05)
 
-    models = {f["code"]: fit(f, prices, top10_map[f["code"]]) for f in funds}
+    models = {}
+    for f in funds:
+        code = f["code"]
+        rev_prev = review(f, ledger.get(code, {}))
+        tail_errs = [e["error"] for e in rev_prev["history"]]
+        models[code] = fit(f, prices, quarters_map[code], tail_errs)
+
     now = datetime.now(TZ)
     if os.getenv("SCHEDULE") == "20 6 * * 1-5" and now.date().isoformat() in opendate:
         delay = (now.replace(hour=14, minute=45, second=0, microsecond=0) - now).total_seconds()
@@ -492,10 +563,9 @@ def publish():
             f"[{item.get('method', '无')}]",
             "40日MAE",
             item.get("closeMAE"),
-            "20日MAE",
-            item.get("recentMAE"),
             "误差带",
             item.get("band"),
+            f"(k={item.get('bandMultiplier')})",
             "漂移",
             item.get("styleDrift"),
         )
