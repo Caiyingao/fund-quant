@@ -7,7 +7,7 @@ import type { DecisionRow, Market } from './conditions'
 const props = defineProps<{
   rows: DecisionRow[]
   market: Market
-  hasOverrides: boolean
+  connected: boolean
 }>()
 
 defineEmits<{ edit: [] }>()
@@ -64,7 +64,7 @@ const timing = computed(() => {
       <span>{{ market.hasActive ? market.status + '决策 · ETF 估算' : summary.date + ' 净值 · 实盘持仓视角' }}</span>
       <button class="edit-btn" @click="$emit('edit')">
         <SlidersHorizontal :size="13" />
-        {{ hasOverrides ? '已自定义持仓' : '编辑持仓' }}
+        {{ connected ? '编辑持仓 · 已直连' : '编辑持仓' }}
       </button>
     </div>
 

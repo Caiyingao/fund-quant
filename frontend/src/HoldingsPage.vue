@@ -1,36 +1,46 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import {
   ArrowLeft,
   Check,
+  CloudUpload,
   Copy,
   ExternalLink,
-  Plus,
+  KeyRound,
   Minus,
-  RotateCcw,
-  Trash2,
-  Upload,
-  Download,
+  Plus,
+  RefreshCw,
 } from '@lucide/vue'
 import { last, money, pct, price, signedMoney, type Fund } from './report'
 import type { DecisionRow } from './conditions'
-import { buildHoldingsJson, resolveUserHolding, type OverrideMap, type TradeLog } from './portfolio'
+import {
+  buildHoldingsPayload,
+  GITHUB_ACTIONS_URL,
+  GITHUB_EDIT_URL,
+  GITHUB_TOKEN_CREATE_URL,
+  resolveUserHolding,
+  type CommitResult,
+  type HoldingsFile,
+  type HoldingsFileEntry,
+} from './portfolio'
 
 const props = defineProps<{
   funds: Fund[]
   rows: DecisionRow[]
-  overrides: OverrideMap
-  logs: TradeLog[]
-  hasOverrides: boolean
+  token: string
+  hasToken: boolean
+  remoteHoldings: HoldingsFile | null
+  syncing: boolean
+  syncError: string
+  lastCommit: CommitResult | null
 }>()
 
 const emit = defineEmits<{
   back: []
-  saveAll: [next: OverrideMap]
-  recordTrade: [fund: Fund, type: 'buy' | 'sell', amount: number, nav?: number]
-  undoLog: [entry: TradeLog, fund: Fund]
-  clearLogs: []
-  reset: []
+  refreshReport: []
+  setToken: [token: string]
+  fetchRemote: []
+  commit: [payload: HoldingsFile, message: string]
 }>()
 
 interface FundDraft {
@@ -44,20 +54,20 @@ interface FundDraft {
 }
 
 const drafts = reactive<Record<string, FundDraft>>({})
+const tokenInput = ref(props.token)
 const copied = ref(false)
 const toast = ref('')
-const importInput = ref<HTMLInputElement | null>(null)
 
 function showToast(msg: string) {
   toast.value = msg
   window.setTimeout(() => {
     if (toast.value === msg) toast.value = ''
-  }, 2600)
+  }, 3200)
 }
 
 function syncDrafts() {
   for (const f of props.funds) {
-    const h = resolveUserHolding(f, props.overrides[f.code])
+    const h = resolveUserHolding(f, props.remoteHoldings)
     const nav = last(f)[1]
     const prev = drafts[f.code]
     drafts[f.code] = {
@@ -72,7 +82,14 @@ function syncDrafts() {
   }
 }
 
-watch(() => [props.funds, props.overrides], syncDrafts, { immediate: true, deep: true })
+watch(() => [props.funds, props.remoteHoldings], syncDrafts, { immediate: true, deep: true })
+watch(() => props.token, v => { tokenInput.value = v })
+
+onMounted(() => {
+  if (props.hasToken && !props.remoteHoldings) {
+    emit('fetchRemote')
+  }
+})
 
 const totals = computed(() => {
   const amount = props.rows.reduce((s, r) => s + r.holding.amount, 0)
@@ -113,53 +130,84 @@ function onProfitChange(code: string) {
   }
 }
 
+function collectEntries(): Record<string, HoldingsFileEntry> {
+  const entries: Record<string, HoldingsFileEntry> = {}
+  for (const f of props.funds) {
+    const d = drafts[f.code]
+    const amount = Math.max(0, Number(d?.amount) || 0)
+    const profit = Number(d?.profit)
+    const ret = Number(d?.returnPct)
+    let returnPct = 0
+    if (amount > 0) {
+      if (Number.isFinite(profit) && amount - profit > 0.01) {
+        returnPct = ((amount / (amount - profit) - 1) * 100)
+      } else if (Number.isFinite(ret)) {
+        returnPct = ret
+      }
+    }
+    entries[f.code] = {
+      amount: Math.round(amount * 100) / 100,
+      returnPct: Math.round(returnPct * 100) / 100,
+      extraCash: Math.max(0, Math.round((Number(d?.extraCash) || 0) * 100) / 100),
+    }
+  }
+  return entries
+}
+
+function submitCalibration(fund?: Fund) {
+  const payload = buildHoldingsPayload(props.funds, collectEntries())
+  const msg = fund
+    ? `Update ${fund.code} holding in backend/holdings.json`
+    : 'Update holdings in backend/holdings.json'
+  emit('commit', payload, msg)
+}
+
 function submitQuick(fund: Fund) {
   const d = drafts[fund.code]
   if (!d) return
-  const amt = Number(d.quickAmount)
-  const nav = Number(d.quickNav)
-  if (!Number.isFinite(amt) || amt <= 0) {
+  const tradeAmt = Number(d.quickAmount)
+  const tradeNav = Number(d.quickNav)
+  if (!Number.isFinite(tradeAmt) || tradeAmt <= 0) {
     showToast('请输入大于 0 的随机定投或减仓金额')
     return
   }
-  emit('recordTrade', fund, d.quickType, amt, Number.isFinite(nav) && nav > 0 ? nav : undefined)
-  d.quickAmount = ''
-  showToast(`已记录 ${d.quickType === 'buy' ? '追加定投' : '减仓'} ${money(amt)}，信号已重算`)
-}
+  const latestNav = last(fund)[1]
+  const execNav = Number.isFinite(tradeNav) && tradeNav > 0 ? tradeNav : latestNav
+  const cur = resolveUserHolding(fund, props.remoteHoldings)
 
-function saveCalibration(fund?: Fund) {
-  const next: OverrideMap = { ...props.overrides }
-  const targets = fund ? [fund] : props.funds
-  const nowIso = new Date().toISOString()
-  for (const f of targets) {
-    const d = drafts[f.code]
-    if (!d) continue
-    const nav = last(f)[1]
-    const amount = Math.max(0, Number(d.amount) || 0)
-    const profit = Number(d.profit)
-    const ret = Number(d.returnPct)
-    let cost = 0
-    if (amount > 0) {
-      if (Number.isFinite(profit) && amount - profit > 0.01) {
-        cost = amount - profit
-      } else if (Number.isFinite(ret) && 1 + ret / 100 > 0.01) {
-        cost = amount / (1 + ret / 100)
-      } else {
-        cost = amount
-      }
+  let nextShares = cur.shares
+  let nextCost = cur.cost
+  if (d.quickType === 'buy') {
+    nextShares = Math.round((cur.shares + tradeAmt / execNav) * 100) / 100
+    nextCost = Math.round((cur.cost + tradeAmt) * 100) / 100
+  } else {
+    if (cur.shares <= 0) {
+      showToast('当前为空仓，无法减仓')
+      return
     }
-    const shares = amount > 0 ? Math.round((amount / nav) * 100) / 100 : 0
-    next[f.code] = {
-      shares,
-      amount: Math.round(amount * 100) / 100,
-      cost: Math.round(cost * 100) / 100,
-      extraCash: Math.max(0, Math.round((Number(d.extraCash) || 0) * 100) / 100),
-      refNav: nav,
-      updatedAt: nowIso,
+    const curValAtExec = cur.shares * execNav
+    if (tradeAmt >= curValAtExec * 0.999) {
+      nextShares = 0
+      nextCost = 0
+    } else {
+      const ratio = tradeAmt / curValAtExec
+      nextShares = Math.max(0, Math.round((cur.shares - tradeAmt / execNav) * 100) / 100)
+      nextCost = Math.max(0, Math.round(cur.cost * (1 - ratio) * 100) / 100)
     }
   }
-  emit('saveAll', next)
-  showToast(fund ? `已保存 ${fund.code} 持仓校准` : '已保存全部 5 只持仓并重算买卖信号')
+
+  const nextAmount = Math.round(nextShares * latestNav * 100) / 100
+  const nextRet = nextShares > 0 && nextCost > 0 ? Math.round((nextAmount / nextCost - 1) * 10000) / 100 : 0
+  const entries = collectEntries()
+  entries[fund.code] = {
+    amount: nextAmount,
+    returnPct: nextRet,
+    extraCash: Math.max(0, Math.round((Number(d.extraCash) || 0) * 100) / 100),
+  }
+  const actionLabel = d.quickType === 'buy' ? `DCA +${tradeAmt.toFixed(2)}` : `Redeem -${tradeAmt.toFixed(2)}`
+  const payload = buildHoldingsPayload(props.funds, entries)
+  d.quickAmount = ''
+  emit('commit', payload, `${actionLabel} ${fund.code} in backend/holdings.json`)
 }
 
 function clearPosition(fund: Fund) {
@@ -168,97 +216,55 @@ function clearPosition(fund: Fund) {
   d.amount = '0'
   d.returnPct = '0'
   d.profit = '0'
-  saveCalibration(fund)
+  submitCalibration(fund)
 }
 
-async function copyHoldingsJson() {
-  const text = buildHoldingsJson(props.funds, props.overrides)
+function saveToken() {
+  emit('setToken', tokenInput.value)
+  if (tokenInput.value.trim()) {
+    emit('fetchRemote')
+    showToast('Token 已保存在当前浏览器，正在从 GitHub 同步最新 holdings.json')
+  }
+}
+
+function clearToken() {
+  tokenInput.value = ''
+  emit('setToken', '')
+  showToast('已清除本机 Token')
+}
+
+async function copyJson() {
+  const text = JSON.stringify(buildHoldingsPayload(props.funds, collectEntries()), null, 2)
   try {
     await navigator.clipboard.writeText(text)
     copied.value = true
-    showToast('已复制 holdings.json，可点右侧去 GitHub 粘贴提交')
+    showToast('已复制最新 holdings.json')
     window.setTimeout(() => { copied.value = false }, 2200)
   } catch {
-    showToast('复制失败，请使用「导出 JSON」按钮')
+    showToast('复制失败，请手动复制')
   }
 }
 
-function exportJson() {
-  const text = buildHoldingsJson(props.funds, props.overrides)
-  const link = document.createElement('a')
-  link.href = URL.createObjectURL(new Blob([text], { type: 'application/json;charset=utf-8' }))
-  link.download = 'holdings.json'
-  link.click()
-  URL.revokeObjectURL(link.href)
-}
-
-function triggerImport() {
-  importInput.value?.click()
-}
-
-function handleImport(event: Event) {
-  const file = (event.target as HTMLInputElement).files?.[0]
-  if (!file) return
-  const reader = new FileReader()
-  reader.onload = () => {
-    try {
-      const parsed = JSON.parse(String(reader.result || '{}'))
-      const source = parsed.funds ?? parsed
-      const next: OverrideMap = { ...props.overrides }
-      const nowIso = new Date().toISOString()
-      let count = 0
-      for (const f of props.funds) {
-        const entry = source[f.code]
-        if (!entry || typeof entry !== 'object') continue
-        const nav = last(f)[1]
-        const amount = Math.max(0, Number(entry.amount) || 0)
-        const ret = Number(entry.returnPct)
-        const cost = amount > 0 && Number.isFinite(ret) && 1 + ret / 100 > 0.01
-          ? amount / (1 + ret / 100)
-          : Math.max(0, Number(entry.cost) || amount)
-        next[f.code] = {
-          shares: amount > 0 ? Math.round((amount / nav) * 100) / 100 : 0,
-          amount: Math.round(amount * 100) / 100,
-          cost: Math.round(cost * 100) / 100,
-          extraCash: Math.max(0, Math.round((Number(entry.extraCash) || 0) * 100) / 100),
-          refNav: nav,
-          updatedAt: nowIso,
-        }
-        count++
-      }
-      if (!count) throw new Error('no valid funds')
-      emit('saveAll', next)
-      showToast(`已导入 ${count} 只基金持仓`)
-    } catch {
-      showToast('JSON 格式不匹配，请选择导出的 holdings.json')
-    } finally {
-      if (importInput.value) importInput.value.value = ''
-    }
-  }
-  reader.readAsText(file)
-}
-
-const fundMap = computed(() => Object.fromEntries(props.funds.map(f => [f.code, f])))
 const rowMap = computed(() => Object.fromEntries(props.rows.map(r => [r.fund.code, r])))
 </script>
 
 <template>
-  <section class="editor-page" aria-label="持仓管理与随机定投记账">
+  <section class="editor-page" aria-label="持仓编辑并直连 GitHub 更新 holdings.json">
     <div class="editor-hero panel">
       <div class="hero-top">
         <button class="back-btn" @click="$emit('back')">
           <ArrowLeft :size="15" />返回今日决策
         </button>
-        <span class="sync-pill" :class="{ custom: hasOverrides }">
-          {{ hasOverrides ? '本地持仓生效中（已覆盖默认）' : '使用仓库默认持仓' }}
+        <span class="sync-pill" :class="{ custom: hasToken }">
+          {{ hasToken ? 'GitHub 直连已就绪 · 单一数据源 backend/holdings.json' : '未配置 Token（配置后可直接写入 GitHub）' }}
         </span>
       </div>
 
       <div class="hero-body">
         <div>
-          <h1>持仓管理 · 随机定投记账与校准</h1>
+          <h1>持仓编辑 · 直连更新 GitHub JSON</h1>
           <p class="hero-desc">
-            支持两种更新方式：每次在支付宝随机定投后用<strong>「快速记一笔」</strong>直接累加份额与成本，或直接照支付宝最新数字<strong>「一键校准」</strong>。修改立即在本机生效，也可一键复制 JSON 同步到 GitHub 让 14:50 定时提醒同步生效。
+            不再把持仓分叉存在本地 <code>localStorage</code>。每次随机定投记一笔或照支付宝校准后，直接写入仓库的 <code>backend/holdings.json</code> 并自动触发 GitHub Actions，约 1 分钟后电脑、手机与 14:50 定时提醒全部同步生效。
           </p>
         </div>
 
@@ -285,28 +291,54 @@ const rowMap = computed(() => Object.fromEntries(props.rows.map(r => [r.fund.cod
         </div>
       </div>
 
-      <div class="hero-actions">
-        <button class="btn-primary" @click="saveCalibration()">保存全部校准</button>
-        <button class="btn-ghost" @click="copyHoldingsJson">
-          <Check v-if="copied" :size="14" /><Copy v-else :size="14" />
-          {{ copied ? '已复制 JSON' : '复制 holdings.json' }}
-        </button>
-        <a
-          class="btn-ghost"
-          href="https://github.com/Caiyingao/fund-quant/edit/main/backend/holdings.json"
-          target="_blank"
-          rel="noopener"
-        >
-          去 GitHub 同步更新 <ExternalLink :size="13" />
-        </a>
-        <button class="btn-ghost" @click="exportJson"><Download :size="14" />导出</button>
-        <button class="btn-ghost" @click="triggerImport"><Upload :size="14" />导入</button>
-        <input ref="importInput" type="file" accept=".json,application/json" hidden @change="handleImport" />
-        <button v-if="hasOverrides" class="btn-danger-ghost" @click="$emit('reset')">
-          <RotateCcw :size="14" />恢复仓库默认
-        </button>
+      <!-- GitHub Direct Sync Auth Box -->
+      <div class="token-box">
+        <div class="token-head">
+          <span><KeyRound :size="14" />GitHub 直连鉴权（仅存本机浏览器，不入仓库）</span>
+          <a :href="GITHUB_TOKEN_CREATE_URL" target="_blank" rel="noopener">
+            生成最小权限 Token ↗
+          </a>
+        </div>
+        <p class="token-tip">
+          创建 Fine-grained Token 时：Repository access 仅选 <b>Caiyingao/fund-quant</b>，Repository permissions 仅给 <b>Contents: Read and write</b>。
+        </p>
+        <div class="token-row">
+          <input
+            v-model="tokenInput"
+            type="password"
+            autocomplete="off"
+            placeholder="粘贴 github_pat_... 后点保存"
+          />
+          <button type="button" class="btn-teal-sm" :disabled="syncing" @click="saveToken">保存并连接</button>
+          <button v-if="hasToken" type="button" class="btn-ghost" :disabled="syncing" @click="$emit('fetchRemote')">
+            <RefreshCw :size="13" :class="{ spin: syncing }" />拉取最新
+          </button>
+          <button v-if="hasToken" type="button" class="btn-danger-ghost" @click="clearToken">清除</button>
+        </div>
       </div>
-      <p v-if="toast" role="status" class="toast">{{ toast }}</p>
+
+      <div class="hero-actions">
+        <button class="btn-primary" :disabled="!hasToken || syncing" @click="submitCalibration()">
+          <CloudUpload :size="15" />{{ syncing ? '正在提交 GitHub…' : '提交全部修改到 GitHub' }}
+        </button>
+        <button class="btn-ghost" @click="copyJson">
+          <Check v-if="copied" :size="14" /><Copy v-else :size="14" />
+          {{ copied ? '已复制 JSON' : '复制 JSON（备用）' }}
+        </button>
+        <a class="btn-ghost" :href="GITHUB_EDIT_URL" target="_blank" rel="noopener">
+          网页手改 holdings.json <ExternalLink :size="13" />
+        </a>
+        <a class="btn-ghost" :href="GITHUB_ACTIONS_URL" target="_blank" rel="noopener">
+          查看 Actions 部署 <ExternalLink :size="13" />
+        </a>
+      </div>
+
+      <p v-if="syncError" role="alert" class="toast toast-err">{{ syncError }}</p>
+      <p v-else-if="lastCommit" role="status" class="toast">
+        已提交到 GitHub（<a :href="lastCommit.url" target="_blank" rel="noopener">{{ lastCommit.sha }}</a> · {{ lastCommit.at }}），Actions 约 1 分钟后更新 <code>report.json</code>。
+        <button class="inline-refresh" @click="$emit('refreshReport')">刷新报告</button>
+      </p>
+      <p v-else-if="toast" role="status" class="toast">{{ toast }}</p>
     </div>
 
     <div class="fund-editor-grid">
@@ -321,9 +353,9 @@ const rowMap = computed(() => Object.fromEntries(props.rows.map(r => [r.fund.cod
           </span>
         </div>
 
-        <!-- Quick DCA / Reduce Bar -->
+        <!-- Quick Random DCA / Reduce -->
         <div v-if="drafts[fund.code]" class="quick-box">
-          <div class="quick-label">方式 1 · 随机定投 / 临时加减仓（自动折算份额与成本）</div>
+          <div class="quick-label">方式 1 · 随机定投 / 减仓（自动折算份额与成本并提交 GitHub）</div>
           <div class="quick-row">
             <div class="seg">
               <button
@@ -359,14 +391,21 @@ const rowMap = computed(() => Object.fromEntries(props.rows.map(r => [r.fund.cod
               title="成交净值（默认最新确认净值）"
               class="quick-nav"
             />
-            <button type="button" class="btn-teal-sm" @click="submitQuick(fund)">记一笔</button>
+            <button
+              type="button"
+              class="btn-teal-sm"
+              :disabled="!hasToken || syncing"
+              @click="submitQuick(fund)"
+            >
+              记账并提交
+            </button>
           </div>
         </div>
 
-        <!-- Full Calibration Form -->
+        <!-- Direct Alipay Calibration -->
         <div v-if="drafts[fund.code]" class="calib-box">
           <div class="calib-head">
-            <span>方式 2 · 照支付宝持仓直接校准</span>
+            <span>方式 2 · 照支付宝持仓校准</span>
             <span class="shares-hint">约 {{ rowMap[fund.code]?.holding.shares.toFixed(2) }} 份</span>
           </div>
           <div class="calib-fields">
@@ -415,58 +454,16 @@ const rowMap = computed(() => Object.fromEntries(props.rows.map(r => [r.fund.cod
             </label>
           </div>
           <div class="calib-actions">
-            <button type="button" class="btn-link" @click="clearPosition(fund)">清零为空仓</button>
-            <button type="button" class="btn-save-sm" @click="saveCalibration(fund)">保存此只校准</button>
+            <button type="button" class="btn-link" :disabled="!hasToken || syncing" @click="clearPosition(fund)">
+              清零为空仓
+            </button>
+            <button type="button" class="btn-save-sm" :disabled="!hasToken || syncing" @click="submitCalibration(fund)">
+              提交此只到 GitHub
+            </button>
           </div>
         </div>
       </article>
     </div>
-
-    <!-- Local Trade Log -->
-    <section v-if="logs.length" class="panel log-panel">
-      <div class="heading">
-        <h3>最近本地定投 / 减仓记录（{{ logs.length }} 笔）</h3>
-        <button class="btn-link" @click="$emit('clearLogs')"><Trash2 :size="13" />清空记录</button>
-      </div>
-      <div class="log-table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>记录时间</th>
-              <th>基金</th>
-              <th>操作</th>
-              <th>金额</th>
-              <th>成交净值</th>
-              <th>份额变动</th>
-              <th>撤销</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="entry in logs" :key="entry.id">
-              <td>{{ entry.createdAt.slice(5, 16).replace('T', ' ') }}</td>
-              <td>{{ rowMap[entry.code]?.name ?? entry.code }}</td>
-              <td>
-                <span class="mini-tag" :class="entry.type === 'buy' ? 'tone-buy' : 'tone-sell'">
-                  {{ entry.type === 'buy' ? '追加定投' : '减仓' }}
-                </span>
-              </td>
-              <td>{{ money(entry.amount) }}</td>
-              <td>{{ price(entry.nav) }}</td>
-              <td>{{ entry.deltaShares > 0 ? '+' : '' }}{{ entry.deltaShares.toFixed(2) }}</td>
-              <td>
-                <button
-                  v-if="fundMap[entry.code]"
-                  class="btn-link"
-                  @click="$emit('undoLog', entry, fundMap[entry.code])"
-                >
-                  撤销
-                </button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
   </section>
 </template>
 
@@ -490,8 +487,8 @@ const rowMap = computed(() => Object.fromEntries(props.rows.map(r => [r.fund.cod
   font-size: 12px;
   padding: 4px 10px;
   border-radius: 999px;
-  background: #eef3f0;
-  color: var(--soft);
+  background: #fff3df;
+  color: #8f5306;
 }
 .sync-pill.custom { background: #dff5eb; color: #06694e; font-weight: 600; }
 .hero-body {
@@ -503,7 +500,13 @@ const rowMap = computed(() => Object.fromEntries(props.rows.map(r => [r.fund.cod
 }
 h1 { font-size: 22px; font-weight: 680; letter-spacing: -.3px; }
 .hero-desc { font-size: 13px; color: var(--soft); margin-top: 6px; line-height: 1.65; }
-.hero-desc strong { color: var(--ink); }
+.hero-desc code, .toast code {
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #edf3f0;
+  color: var(--ink);
+}
 .hero-stats {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -516,11 +519,39 @@ h1 { font-size: 22px; font-weight: 680; letter-spacing: -.3px; }
 .hero-stats span { display: block; font-size: 11.5px; color: var(--soft); }
 .hero-stats strong { display: block; font-size: 16.5px; font-weight: 650; margin-top: 2px; }
 .hero-stats small { margin-left: 4px; font-size: 12px; font-weight: 550; }
+
+.token-box {
+  margin-top: 14px;
+  padding: 13px 15px;
+  border-radius: 12px;
+  background: #f6faf8;
+  border: 1px solid #d9e7e0;
+}
+.token-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 620;
+}
+.token-head span { display: inline-flex; align-items: center; gap: 6px; }
+.token-head a { color: var(--teal); font-weight: 600; }
+.token-tip { font-size: 12px; color: var(--soft); margin: 5px 0 9px; line-height: 1.55; }
+.token-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.token-row input { flex: 1; min-width: 220px; }
+
 .hero-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 16px;
+  margin-top: 14px;
   padding-top: 14px;
   border-top: 1px solid var(--line);
 }
@@ -532,19 +563,33 @@ h1 { font-size: 22px; font-weight: 680; letter-spacing: -.3px; }
   font-size: 13px;
   font-weight: 580;
 }
+button:disabled { opacity: .48; cursor: not-allowed; }
 .btn-primary { padding: 8px 15px; background: var(--teal); color: white; }
-.btn-primary:hover { background: #085c4c; }
+.btn-primary:hover:not(:disabled) { background: #085c4c; }
 .btn-ghost { padding: 8px 13px; background: var(--paper); color: var(--ink); }
-.btn-ghost:hover { background: #e3efe8; }
-.btn-danger-ghost { padding: 8px 13px; background: #fff1ef; color: #b4281b; margin-left: auto; }
+.btn-ghost:hover:not(:disabled) { background: #e3efe8; }
+.btn-danger-ghost { padding: 8px 12px; background: #fff1ef; color: #b4281b; }
 .btn-danger-ghost:hover { background: #ffe2de; }
+
 .toast {
   margin-top: 11px;
   font-size: 12.5px;
   color: #06684d;
   background: #e3f7ee;
-  padding: 7px 12px;
+  padding: 8px 12px;
   border-radius: 8px;
+  line-height: 1.55;
+}
+.toast a { text-decoration: underline; font-weight: 600; }
+.toast-err { color: #a7281c; background: #ffece9; }
+.inline-refresh {
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: white;
+  color: var(--teal);
+  font-weight: 600;
+  font-size: 12px;
 }
 
 .fund-editor-grid {
@@ -602,7 +647,7 @@ h1 { font-size: 22px; font-weight: 680; letter-spacing: -.3px; }
   color: white;
   white-space: nowrap;
 }
-.btn-teal-sm:hover { background: #085c4c; }
+.btn-teal-sm:hover:not(:disabled) { background: #085c4c; }
 
 .calib-box {
   padding: 12px;
@@ -652,29 +697,24 @@ input:focus { outline: 2px solid var(--teal); border-color: var(--teal); }
   padding: 4px 6px;
   border-radius: 6px;
 }
-.btn-link:hover { color: #b4281b; background: #fff0ee; }
+.btn-link:hover:not(:disabled) { color: #b4281b; background: #fff0ee; }
 .btn-save-sm {
   padding: 6px 12px;
   background: #e4f2eb;
   color: #085e4d;
   font-size: 12.5px;
 }
-.btn-save-sm:hover { background: #d3eadf; }
-
-.log-panel { padding: 18px 22px; }
-.log-table-wrap { overflow-x: auto; }
-.mini-tag { font-size: 11.5px; font-weight: 600; padding: 2px 7px; border-radius: 5px; }
+.btn-save-sm:hover:not(:disabled) { background: #d3eadf; }
 
 @media (max-width: 960px) {
   .hero-body, .fund-editor-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 580px) {
-  .editor-hero, .fund-editor-card, .log-panel { padding: 14px; }
+  .editor-hero, .fund-editor-card { padding: 14px; }
   .quick-row { grid-template-columns: 1fr 1fr; }
   .seg { grid-column: 1 / -1; justify-content: stretch; }
   .seg button { flex: 1; justify-content: center; }
   .quick-amt { grid-column: 1 / -1; }
   .calib-fields { grid-template-columns: 1fr; }
-  .btn-danger-ghost { margin-left: 0; }
 }
 </style>

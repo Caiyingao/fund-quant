@@ -1,5 +1,5 @@
 import { last, pct, type ActionAdvice, type ActionTone, type Fund, type HoldingData, type Pulse, type Snapshot } from './report'
-import { resolveUserHolding, type OverrideMap } from './portfolio'
+import { resolveUserHolding, type HoldingsFile } from './portfolio'
 
 export const shortNames: Record<string, string> = {
   '024481': '财通品质甄选 C',
@@ -252,7 +252,7 @@ export function describeLongMA(fund: Fund) {
   return { longMaLabel: `${labelPrefix}中位 ${pct(dev, 1)}`, longMaTone: 'mid' as const }
 }
 
-export function buildDecision(fund: Fund, marketState: Market, overrides: OverrideMap): DecisionRow {
+export function buildDecision(fund: Fund, marketState: Market, remoteHoldings: HoldingsFile | null): DecisionRow {
   const [, nav, fast, slow] = last(fund)
   const prev = fund.series[fund.series.length - 2]
   let streak = 0
@@ -261,7 +261,7 @@ export function buildDecision(fund: Fund, marketState: Market, overrides: Overri
     streak++
   }
 
-  const holding = resolveUserHolding(fund, overrides[fund.code])
+  const holding = resolveUserHolding(fund, remoteHoldings)
   const holdingLabel = holding.shares <= 0
     ? (holding.extraCash > 0 ? '空仓待建' : '空仓')
     : (holding.extraCash > 0 ? '持仓 · 留有加仓金' : '已满仓')

@@ -1,203 +1,241 @@
-import { computed, ref } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import { last, type Fund, type HoldingData } from './report'
 
-const STORAGE_KEY = 'fundquant-holdings-v1'
-const LOG_KEY = 'fundquant-holding-logs-v1'
+const REPO = 'Caiyingao/fund-quant'
+const FILE_PATH = 'backend/holdings.json'
+const BRANCH = 'main'
+const API_URL = `https://api.github.com/repos/${REPO}/contents/${FILE_PATH}`
+const TOKEN_KEY = 'fundquant-gh-token'
 
-export interface HoldingOverride {
-  shares?: number
+export const GITHUB_TOKEN_CREATE_URL = 'https://github.com/settings/personal-access-tokens/new'
+export const GITHUB_ACTIONS_URL = `https://github.com/${REPO}/actions/workflows/publish.yml`
+export const GITHUB_EDIT_URL = `https://github.com/${REPO}/edit/${BRANCH}/${FILE_PATH}`
+
+export interface HoldingsFileEntry {
   amount: number
-  cost: number
+  returnPct: number
   extraCash: number
-  refNav: number
-  updatedAt: string
 }
 
-export type OverrideMap = Record<string, HoldingOverride>
+export interface HoldingsFile {
+  asOf: string
+  note: string
+  funds: Record<string, HoldingsFileEntry>
+}
 
-export interface TradeLog {
-  id: string
-  code: string
-  day: string
-  type: 'buy' | 'sell'
-  amount: number
-  nav: number
-  deltaShares: number
-  deltaCost: number
-  createdAt: string
+export interface CommitResult {
+  sha: string
+  url: string
+  message: string
+  at: string
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100
 
-function loadStored<T>(key: string, fallback: T): T {
+function utf8ToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text)
+  let binary = ''
+  for (const b of bytes) binary += String.fromCharCode(b)
+  return btoa(binary)
+}
+
+function base64ToUtf8(base64: string): string {
+  const binary = atob(base64.replace(/\s+/g, ''))
+  const bytes = Uint8Array.from(binary, c => c.charCodeAt(0))
+  return new TextDecoder().decode(bytes)
+}
+
+function loadToken(): string {
   try {
-    const raw = localStorage.getItem(key)
-    if (!raw) return fallback
-    const parsed = JSON.parse(raw)
-    return parsed ?? fallback
+    // Clean up legacy local holdings caches so GitHub holdings.json is the single source of truth.
+    localStorage.removeItem('fundquant-holdings-v1')
+    localStorage.removeItem('fundquant-holding-logs-v1')
+    return localStorage.getItem(TOKEN_KEY)?.trim() ?? ''
   } catch {
-    return fallback
+    return ''
   }
 }
 
-export function resolveUserHolding(fund: Fund, override?: HoldingOverride): HoldingData {
-  if (!override) return fund.holding
-  const nav = last(fund)[1]
-  const refNav = override.refNav > 0 ? override.refNav : nav
-  const shares = override.shares !== undefined
-    ? Math.max(0, round2(override.shares))
-    : override.amount > 0
-      ? round2(override.amount / refNav)
-      : 0
-  const amount = round2(shares * nav)
-  const cost = Math.max(0, round2(override.cost))
+export function resolveUserHolding(fund: Fund, remote: HoldingsFile | null): HoldingData {
+  if (!remote) return fund.holding
+  const entry = remote.funds?.[fund.code]
+  if (!entry) return fund.holding
+  const latestNav = last(fund)[1]
+  const refRow = fund.series.find(r => r[0] === remote.asOf)
+  const refNav = refRow ? refRow[1] : latestNav
+  const baseAmount = Math.max(0, Number(entry.amount) || 0)
+  const extraCash = Math.max(0, round2(Number(entry.extraCash) || 0))
+  if (baseAmount <= 0) {
+    return {
+      asOf: remote.asOf || fund.latest,
+      shares: 0,
+      cost: 0,
+      amount: 0,
+      profit: 0,
+      returnPct: null,
+      extraCash,
+    }
+  }
+  const baseRet = Number(entry.returnPct)
+  const denom = Number.isFinite(baseRet) && 1 + baseRet / 100 > 0.01 ? 1 + baseRet / 100 : 1
+  const shares = round2(baseAmount / refNav)
+  const cost = round2(baseAmount / denom)
+  const amount = round2(shares * latestNav)
   const profit = round2(amount - cost)
-  const returnPct = shares > 0 && cost > 0 ? Math.round((amount / cost - 1) * 10000) / 100 : null
+  const returnPct = cost > 0 ? Math.round((amount / cost - 1) * 10000) / 100 : null
   return {
-    asOf: override.updatedAt.slice(0, 10),
+    asOf: remote.asOf || fund.latest,
     shares,
     cost,
     amount,
     profit,
     returnPct,
-    extraCash: Math.max(0, round2(override.extraCash)),
+    extraCash,
   }
 }
 
-export function buildHoldingsJson(funds: Fund[], overrides: OverrideMap): string {
+export function buildHoldingsPayload(
+  funds: Fund[],
+  entries: Record<string, HoldingsFileEntry>,
+  note?: string,
+): HoldingsFile {
   const latestDay = funds[0]?.latest ?? new Date().toISOString().slice(0, 10)
-  const map: Record<string, { amount: number; returnPct: number; extraCash: number }> = {}
+  const ordered: Record<string, HoldingsFileEntry> = {}
   for (const f of funds) {
-    const h = resolveUserHolding(f, overrides[f.code])
-    map[f.code] = {
-      amount: round2(h.amount),
-      returnPct: h.returnPct !== null ? round2(h.returnPct) : 0,
-      extraCash: round2(h.extraCash),
+    const e = entries[f.code] ?? { amount: 0, returnPct: 0, extraCash: 0 }
+    ordered[f.code] = {
+      amount: Math.max(0, round2(e.amount)),
+      returnPct: e.amount > 0 && Number.isFinite(e.returnPct) ? round2(e.returnPct) : 0,
+      extraCash: Math.max(0, round2(e.extraCash)),
     }
   }
-  return JSON.stringify(
-    {
-      asOf: latestDay,
-      note: `更新于 ${new Date().toLocaleDateString('zh-CN')}（对应 ${latestDay} 确认净值），可在页面本地覆盖调整`,
-      funds: map,
-    },
-    null,
-    2,
-  )
+  return {
+    asOf: latestDay,
+    note: note ?? `更新于 ${new Date().toLocaleDateString('zh-CN')}（对应 ${latestDay} 确认净值），直连写入 backend/holdings.json`,
+    funds: ordered,
+  }
+}
+
+function parseGitHubError(status: number): string {
+  if (status === 401) return 'GitHub Token 无效或已过期，请重新生成并填入'
+  if (status === 403) return 'GitHub Token 权限不足，请确认勾选了本仓库的 Contents: Read and write'
+  if (status === 404) return '无法访问仓库文件，请确认 Token 已授权 Caiyingao/fund-quant'
+  if (status === 409) return '仓库文件刚刚被并发更新，请重试提交'
+  return `GitHub API 请求失败（HTTP ${status}）`
 }
 
 export function usePortfolio() {
-  const overrides = ref<OverrideMap>(loadStored<OverrideMap>(STORAGE_KEY, {}))
-  const logs = ref<TradeLog[]>(loadStored<TradeLog[]>(LOG_KEY, []))
-  const hasOverrides = computed(() => Object.keys(overrides.value).length > 0)
+  const token = ref(loadToken())
+  const remoteHoldings = shallowRef<HoldingsFile | null>(null)
+  const remoteSha = ref('')
+  const syncing = ref(false)
+  const syncError = ref('')
+  const lastCommit = shallowRef<CommitResult | null>(null)
+  const hasToken = computed(() => token.value.length > 0)
 
-  function persistOverrides(next: OverrideMap) {
-    overrides.value = next
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
-  }
-
-  function persistLogs(next: TradeLog[]) {
-    logs.value = next.slice(0, 50)
-    localStorage.setItem(LOG_KEY, JSON.stringify(logs.value))
-  }
-
-  function save(next: OverrideMap) {
-    persistOverrides(next)
-  }
-
-  function updateOne(fund: Fund, patch: { shares: number; cost: number; extraCash: number }) {
-    const nav = last(fund)[1]
-    const shares = Math.max(0, round2(patch.shares))
-    const cost = shares > 0 ? Math.max(0, round2(patch.cost)) : 0
-    const next: OverrideMap = {
-      ...overrides.value,
-      [fund.code]: {
-        shares,
-        amount: round2(shares * nav),
-        cost,
-        extraCash: Math.max(0, round2(patch.extraCash)),
-        refNav: nav,
-        updatedAt: new Date().toISOString(),
-      },
-    }
-    persistOverrides(next)
-  }
-
-  function recordTrade(fund: Fund, type: 'buy' | 'sell', tradeAmount: number, tradeNav?: number) {
-    const amt = round2(tradeAmount)
-    if (amt <= 0) return
-    const nav = tradeNav && tradeNav > 0 ? tradeNav : last(fund)[1]
-    const current = resolveUserHolding(fund, overrides.value[fund.code])
-    let nextShares = current.shares
-    let nextCost = current.cost
-    let deltaShares = 0
-    let deltaCost = 0
-
-    if (type === 'buy') {
-      deltaShares = round2(amt / nav)
-      deltaCost = amt
-      nextShares = round2(current.shares + deltaShares)
-      nextCost = round2(current.cost + deltaCost)
+  function setToken(next: string) {
+    const cleaned = next.trim()
+    token.value = cleaned
+    syncError.value = ''
+    if (cleaned) {
+      localStorage.setItem(TOKEN_KEY, cleaned)
     } else {
-      if (current.shares <= 0) return
-      const curVal = current.shares * nav
-      if (amt >= curVal * 0.999) {
-        deltaShares = -current.shares
-        deltaCost = -current.cost
-        nextShares = 0
-        nextCost = 0
-      } else {
-        const ratio = amt / curVal
-        deltaShares = -Math.min(current.shares, round2(amt / nav))
-        deltaCost = -round2(current.cost * ratio)
-        nextShares = Math.max(0, round2(current.shares + deltaShares))
-        nextCost = Math.max(0, round2(current.cost + deltaCost))
+      localStorage.removeItem(TOKEN_KEY)
+      remoteHoldings.value = null
+      remoteSha.value = ''
+    }
+  }
+
+  async function fetchRemote(): Promise<{ sha: string; data: HoldingsFile } | null> {
+    if (!token.value) return null
+    syncing.value = true
+    syncError.value = ''
+    try {
+      const res = await fetch(`${API_URL}?ref=${BRANCH}&t=${Date.now()}`, {
+        cache: 'no-store',
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${token.value}`,
+        },
+      })
+      if (!res.ok) throw new Error(parseGitHubError(res.status))
+      const body = await res.json()
+      const parsed = JSON.parse(base64ToUtf8(body.content)) as HoldingsFile
+      remoteSha.value = body.sha
+      remoteHoldings.value = parsed
+      return { sha: body.sha, data: parsed }
+    } catch (err) {
+      syncError.value = err instanceof Error ? err.message : '读取 GitHub holdings.json 失败'
+      return null
+    } finally {
+      syncing.value = false
+    }
+  }
+
+  async function commitHoldings(payload: HoldingsFile, message: string): Promise<CommitResult | null> {
+    if (!token.value) {
+      syncError.value = '请先在上方配置 GitHub Token 后再直接提交'
+      return null
+    }
+    syncing.value = true
+    syncError.value = ''
+    try {
+      // Always pull latest sha right before PUT to avoid 409 conflicts.
+      const headRes = await fetch(`${API_URL}?ref=${BRANCH}&t=${Date.now()}`, {
+        cache: 'no-store',
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${token.value}`,
+        },
+      })
+      if (!headRes.ok) throw new Error(parseGitHubError(headRes.status))
+      const headBody = await headRes.json()
+      const sha: string = headBody.sha
+
+      const content = utf8ToBase64(JSON.stringify(payload, null, 2) + '\n')
+      const putRes = await fetch(API_URL, {
+        method: 'PUT',
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${token.value}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          message,
+          content,
+          sha,
+          branch: BRANCH,
+        }),
+      })
+      if (!putRes.ok) throw new Error(parseGitHubError(putRes.status))
+      const putBody = await putRes.json()
+      remoteSha.value = putBody.content?.sha ?? ''
+      remoteHoldings.value = payload
+      const result: CommitResult = {
+        sha: String(putBody.commit?.sha ?? '').slice(0, 7),
+        url: String(putBody.commit?.html_url ?? GITHUB_ACTIONS_URL),
+        message,
+        at: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
       }
+      lastCommit.value = result
+      return result
+    } catch (err) {
+      syncError.value = err instanceof Error ? err.message : '提交 GitHub holdings.json 失败'
+      return null
+    } finally {
+      syncing.value = false
     }
-
-    updateOne(fund, { shares: nextShares, cost: nextCost, extraCash: current.extraCash })
-    const entry: TradeLog = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      code: fund.code,
-      day: fund.latest,
-      type,
-      amount: amt,
-      nav,
-      deltaShares,
-      deltaCost,
-      createdAt: new Date().toISOString(),
-    }
-    persistLogs([entry, ...logs.value])
-  }
-
-  function undoLog(entry: TradeLog, fund: Fund) {
-    const current = resolveUserHolding(fund, overrides.value[fund.code])
-    const nextShares = Math.max(0, round2(current.shares - entry.deltaShares))
-    const nextCost = nextShares > 0 ? Math.max(0, round2(current.cost - entry.deltaCost)) : 0
-    updateOne(fund, { shares: nextShares, cost: nextCost, extraCash: current.extraCash })
-    persistLogs(logs.value.filter(l => l.id !== entry.id))
-  }
-
-  function clearLogs() {
-    persistLogs([])
-  }
-
-  function reset() {
-    overrides.value = {}
-    logs.value = []
-    localStorage.removeItem(STORAGE_KEY)
-    localStorage.removeItem(LOG_KEY)
   }
 
   return {
-    overrides,
-    logs,
-    hasOverrides,
-    save,
-    updateOne,
-    recordTrade,
-    undoLog,
-    clearLogs,
-    reset,
+    token,
+    hasToken,
+    remoteHoldings,
+    syncing,
+    syncError,
+    lastCommit,
+    setToken,
+    fetchRemote,
+    commitHoldings,
   }
 }
