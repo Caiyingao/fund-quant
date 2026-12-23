@@ -30,19 +30,56 @@ FUNDS = {
     "016874": "广发远见智选混合C",
 }
 
-# Backtest-validated 3-state profit protection parameters
+# 3-state profit protection parameters (LOSS -> PENDING -> ARMED)
 ARM_RETURN_PCT = 10.0       # Arm profit protection once fee-deducted return >= +10%
 SAFE_FLOOR_PCT = 3.0        # Hard iron-rule floor: NEVER sell unless fee-deducted profit >= +3% of cost
 FLOOR_BAND_HIGH_PCT = 6.0   # Breakeven lock band while ARMED & nav < MA20: +3% ~ +6%
 HALF_PEAK_PCT = 20.0        # Require peak profit >= 20% of cost before half-profit trim
 HALF_KEEP_RATIO = 0.50      # Trim half when profit falls to <= 50% of peak profit
 DOWN_CONFIRM_DAYS = 2       # Consecutive MA20 <= MA60 days for trend exit while ARMED
+STABLE_COOLDOWN_DAYS = 10   # Min trading days between two stabilized buys on the same fund
 
 
 def load_holdings():
     if not HOLDINGS_FILE.exists():
-        return {"asOf": None, "cashPool": 0.0, "note": "", "funds": {}}
+        return {"asOf": None, "cashPool": 0.0, "poolDraws": [], "note": "", "funds": {}}
     return json.loads(HOLDINGS_FILE.read_text(encoding="utf8"))
+
+
+def trading_days_between(start_day, end_day):
+    if not start_day or not end_day or start_day >= end_day:
+        return 0
+    return sum(1 for d in opendate if start_day < d <= end_day)
+
+
+def replay_arm(lots, full_rows, code, seed_armed, seed_peak, seed_half):
+    """Automatically replay armed state & peakProfit over historical NAVs since latest lot confirmation."""
+    if not lots:
+        return False, 0.0, False
+    cost = sum(max(0.0, float(l.get("cost", 0))) for l in lots)
+    if cost <= 0:
+        return False, 0.0, False
+    latest_day = full_rows[-1][0]
+    since = min(max(str(l.get("confirmDate") or "2020-01-01")[:10] for l in lots), latest_day)
+    armed = bool(seed_armed)
+    peak = float(seed_peak or 0.0)
+    half_done = bool(seed_half)
+    for day, nav, _ in full_rows:
+        if day < since:
+            continue
+        net_val = sum(
+            max(0.0, float(l.get("shares", 0))) * nav * (1.0 - lot_fee_rate(code, str(l.get("confirmDate") or "2020-01-01")[:10], day))
+            for l in lots
+        )
+        p = net_val - cost
+        if p < 0:
+            # P1-1: automatically disarm if profit falls back into loss so DCA rules remain reachable
+            armed, peak, half_done = False, 0.0, False
+        elif p >= (ARM_RETURN_PCT / 100.0) * cost:
+            armed = True
+        if armed:
+            peak = max(peak, p)
+    return armed, round(peak, 2), half_done
 
 
 def parse_iso_date(s):
@@ -225,6 +262,7 @@ def evaluate_action(
     half_done,
     episode_id,
     saved_episode,
+    eval_day,
     free_shares,
     fee05_shares,
     fee15_shares,
@@ -235,7 +273,8 @@ def evaluate_action(
     """
     3-State Hysteresis Decision Engine (LOSS -> PENDING -> ARMED):
     - Never outputs any loss-making sell (every sell requires fee-deducted net_profit >= +3% * cost).
-    - Tightened right-side DCA (AND + 5d MA20 slope + 2*sigma20 deviation guard + episode cap).
+    - Auto-disarms when net_profit < 0 so LOSS-mode DCA stays reachable.
+    - Tightened right-side DCA (AND + 5d MA20 slope + 2*sigma20 deviation guard + episode & 10-trading-day cooldown).
     - 1.5% (<7d) lots are never sold on signal day.
     """
     up = ma20 > ma60
@@ -249,6 +288,8 @@ def evaluate_action(
     ep_buys = int(saved_episode.get("buys", 0)) if ep_same else 0
     ep_add_done = bool(saved_episode.get("addDone", False)) if ep_same else False
     ep_last_nav = float(saved_episode.get("lastNav", 0)) if ep_same else 0.0
+    last_buy_day = str(saved_episode.get("lastBuyDay") or "") if saved_episode else ""
+    days_since_buy = trading_days_between(last_buy_day, eval_day) if last_buy_day else 999
 
     def sell_lot_note():
         parts = []
@@ -262,8 +303,13 @@ def evaluate_action(
         return "；".join(parts)
 
     if shares > 0:
-        effective_armed = bool(armed) or (net_return_pct is not None and net_return_pct >= ARM_RETURN_PCT)
-        effective_peak = max(float(peak_profit or 0.0), net_profit) if effective_armed else float(peak_profit or 0.0)
+        # P1-1: if fee-deducted profit drops below 0, disarm back to LOSS mode
+        if net_profit < 0:
+            effective_armed = False
+            effective_peak = 0.0
+        else:
+            effective_armed = bool(armed) or (net_return_pct is not None and net_return_pct >= ARM_RETURN_PCT)
+            effective_peak = max(float(peak_profit or 0.0), net_profit) if effective_armed else float(peak_profit or 0.0)
         safe_floor = (SAFE_FLOOR_PCT / 100.0) * cost
         floor_hi = (FLOOR_BAND_HIGH_PCT / 100.0) * cost
         half_peak_req = (HALF_PEAK_PCT / 100.0) * cost
@@ -396,6 +442,14 @@ def evaluate_action(
                     tone="hold",
                     dcaTier=None,
                     reason="本轮站上 20 日线周期的企稳补仓已用完，等 20/60 金叉连站 5 日再考虑二次加仓",
+                )
+            if days_since_buy < STABLE_COOLDOWN_DAYS:
+                return dict(
+                    state="LOSS",
+                    action="冷却期内 · 暂缓补",
+                    tone="hold",
+                    dcaTier=None,
+                    reason=f"距上次补仓（{last_buy_day}）仅 {days_since_buy} 个交易日，需间隔满 {STABLE_COOLDOWN_DAYS} 个交易日再补",
                 )
             if not dev_ok:
                 return dict(
@@ -561,27 +615,39 @@ def resolve_holding(code, full_rows, holdings_cfg, eval_date_str):
         if metrics["netValue"] > 0 and metrics["cost"] > metrics["netValue"]
         else 0.0
     )
-    armed = bool(entry.get("armed", False))
-    peak_profit = float(entry.get("peakProfit", 0.0))
-    if armed or (metrics["netReturnPct"] is not None and metrics["netReturnPct"] >= ARM_RETURN_PCT):
-        armed = True
-        peak_profit = round(max(peak_profit, metrics["netProfit"]), 2)
+    # P0-2 + P1-1: replay armed & peakProfit over historical NAVs so they update automatically without manual saves
+    armed, peak_profit, half_done = replay_arm(
+        lots,
+        full_rows,
+        code,
+        bool(entry.get("armed", False)),
+        float(entry.get("peakProfit", 0.0)),
+        bool(entry.get("halfDone", False)),
+    )
     return dict(
         asOf=as_of or latest_day,
         lots=lots,
         armed=armed,
         peakProfit=peak_profit,
-        halfDone=bool(entry.get("halfDone", False)),
-        episode=entry.get("episode") or dict(id=0, buys=0, addDone=False, lastNav=0),
+        halfDone=half_done,
+        episode=entry.get("episode") or dict(id=0, buys=0, addDone=False, lastNav=0, lastBuyDay=""),
         breakevenPct=breakeven_pct,
         extraCash=round(float(entry.get("extraCash", 0)), 2),
         **metrics,
     )
 
 
-def assign_cash_pool_plan(funds, cash_pool):
-    """Rank DCA candidates by signal tier & 20-day relative strength (NEVER loss depth) with 30% caps."""
+def assign_cash_pool_plan(funds, cash_pool, pool_draws, ref_day):
+    """Rank DCA candidates by signal tier & 20d strength with 30% daily cap, 50% 20-day rolling cap, and post-buy 30% concentration cap."""
     total_cost = sum(f["holding"]["cost"] for f in funds)
+    # P1-5: 20-trading-day rolling draw cap <= 50% of window-start pool balance
+    pos = bisect_right(opendate, ref_day)
+    win_start_day = opendate[max(0, pos - 20)]
+    used_20d = sum(float(d.get("amount", 0)) for d in (pool_draws or []) if str(d.get("day", "")) >= win_start_day)
+    start_pool = cash_pool + used_20d
+    rem_20d_amt = max(0.0, 0.50 * start_pool - used_20d)
+    daily_rem_amt = min(0.30 * cash_pool, rem_20d_amt) if cash_pool > 0 else 0.0
+
     candidates = []
     for f in funds:
         tier = f["advice"].get("dcaTier")
@@ -593,11 +659,12 @@ def assign_cash_pool_plan(funds, cash_pool):
             suggestedPct=0.0,
             suggestedAmount=0.0,
             mom20Pct=f["mom20Pct"],
+            used20dAmount=round(used_20d, 2),
+            rem20dAmount=round(rem_20d_amt, 2),
         )
         if tier and cost_share < 0.30:
             candidates.append(f)
 
-    # Priority: strong > stable, then higher 20d momentum, then smaller breakeven gap
     candidates.sort(
         key=lambda x: (
             1 if x["advice"]["dcaTier"] == "strong" else 0,
@@ -613,10 +680,27 @@ def assign_cash_pool_plan(funds, cash_pool):
         if f["volatility"].get("regime") == "高波动":
             base_pct *= 0.5
         alloc_pct = min(base_pct, daily_rem_pct)
-        daily_rem_pct = max(0.0, daily_rem_pct - alloc_pct)
-        f["allocation"]["priority"] = rank
-        f["allocation"]["suggestedPct"] = round(alloc_pct, 1)
-        f["allocation"]["suggestedAmount"] = round(cash_pool * alloc_pct / 100.0, 2) if cash_pool > 0 else 0.0
+        if cash_pool > 0:
+            cand_amt = min(cash_pool * alloc_pct / 100.0, daily_rem_amt)
+            # P2: post-buy concentration cap <= 30%: (cost + x) / (total_cost + x) <= 0.30 => x <= (0.30*total_cost - cost) / 0.70
+            max_conc_amt = max(0.0, (0.30 * total_cost - f["holding"]["cost"]) / 0.70) if total_cost > 0 else cand_amt
+            cand_amt = min(cand_amt, max_conc_amt)
+            if cand_amt < 10.0:
+                if max_conc_amt < 10.0:
+                    f["allocation"]["cappedByConcentration"] = True
+                continue
+            actual_pct = (cand_amt / cash_pool) * 100.0
+            daily_rem_amt = max(0.0, daily_rem_amt - cand_amt)
+            daily_rem_pct = max(0.0, daily_rem_pct - actual_pct)
+            total_cost += cand_amt
+            f["allocation"]["priority"] = rank
+            f["allocation"]["suggestedPct"] = round(actual_pct, 1)
+            f["allocation"]["suggestedAmount"] = round(cand_amt, 2)
+        else:
+            daily_rem_pct = max(0.0, daily_rem_pct - alloc_pct)
+            f["allocation"]["priority"] = rank
+            f["allocation"]["suggestedPct"] = round(alloc_pct, 1)
+            f["allocation"]["suggestedAmount"] = 0.0
 
 
 def analyze(code, rows, full_rows, holdings_cfg):
@@ -626,7 +710,10 @@ def analyze(code, rows, full_rows, holdings_cfg):
     strategy = scenarios["step"]
     next_stage = strategy.target(len(rows))
     last = rows[-1][0]
-    day = opendate[bisect_right(opendate, last)]
+    day_idx = bisect_right(opendate, last)
+    day = opendate[day_idx]
+    next_confirm_day = opendate[day_idx + 1]
+    after15_confirm_day = opendate[day_idx + 2]
     if next_stage == strategy.stage:
         signal = "持有观察" if next_stage else "等待"
     else:
@@ -682,6 +769,7 @@ def analyze(code, rows, full_rows, holdings_cfg):
         half_done=holding["halfDone"],
         episode_id=ep_id,
         saved_episode=holding["episode"],
+        eval_day=day,
         free_shares=holding["freeShares"],
         fee05_shares=holding["fee05Shares"],
         fee15_shares=holding["fee15Shares"],
@@ -703,6 +791,8 @@ def analyze(code, rows, full_rows, holdings_cfg):
         code=code,
         latest=last,
         forDay=day,
+        nextConfirmDay=next_confirm_day,
+        after15ConfirmDay=after15_confirm_day,
         signal=signal,
         stage=strategy.stage,
         locked=len(rows) < strategy.unlock,
@@ -722,15 +812,17 @@ def analyze(code, rows, full_rows, holdings_cfg):
 if __name__ == "__main__":
     holdings_cfg = load_holdings()
     cash_pool = round(float(holdings_cfg.get("cashPool", 0)), 2)
+    pool_draws = holdings_cfg.get("poolDraws") or []
     with ThreadPoolExecutor(max_workers=5) as pool:
         records = list(pool.map(download, FUNDS))
     funds = [analyze(code, rows, full_rows, holdings_cfg) for code, (rows, full_rows) in zip(FUNDS, records)]
-    assign_cash_pool_plan(funds, cash_pool)
+    assign_cash_pool_plan(funds, cash_pool, pool_draws, funds[0]["forDay"])
     report = dict(
         generated=NOW.isoformat(timespec="seconds"),
         engine=xa.__version__,
         start=FIRST,
         cashPool=cash_pool,
+        poolDraws=pool_draws,
         holdingsNote=holdings_cfg.get("note", ""),
         funds=funds,
     )

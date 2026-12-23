@@ -1,5 +1,5 @@
 import { computed, ref, shallowRef } from 'vue'
-import { last, type EpisodeState, type Fund, type HoldingData, type HoldingLot } from './report'
+import { last, type EpisodeState, type Fund, type HoldingData, type HoldingLot, type PoolDraw } from './report'
 
 const REPO = 'Caiyingao/fund-quant'
 const FILE_PATH = 'backend/holdings.json'
@@ -27,6 +27,7 @@ export interface HoldingsFileEntry {
 export interface HoldingsFile {
   asOf: string
   cashPool?: number
+  poolDraws?: PoolDraw[]
   note: string
   funds: Record<string, HoldingsFileEntry>
 }
@@ -140,6 +141,46 @@ function loadToken(): string {
   }
 }
 
+function replayArm(
+  lots: HoldingLot[],
+  series: Fund['series'],
+  code: string,
+  seedArmed: boolean,
+  seedPeak: number,
+  seedHalf: boolean,
+) {
+  if (!lots.length || !series.length) return { armed: false, peakProfit: 0, halfDone: false }
+  const cost = lots.reduce((s, l) => s + Math.max(0, Number(l.cost) || 0), 0)
+  if (cost <= 0) return { armed: false, peakProfit: 0, halfDone: false }
+  const latestDay = series[series.length - 1][0]
+  const maxConfirm = lots.reduce((m, l) => ((l.confirmDate || '2020-01-01') > m ? l.confirmDate : m), '2020-01-01')
+  const since = maxConfirm > latestDay ? latestDay : maxConfirm
+  let armed = Boolean(seedArmed)
+  let peak = Number(seedPeak) || 0
+  let halfDone = Boolean(seedHalf)
+  for (const row of series) {
+    const day = row[0]
+    if (day < since) continue
+    const nav = row[1]
+    let netVal = 0
+    for (const l of lots) {
+      const sh = Math.max(0, Number(l.shares) || 0)
+      if (sh <= 0) continue
+      netVal += sh * nav * (1 - lotFeeRate(code, l.confirmDate || '2020-01-01', day))
+    }
+    const p = netVal - cost
+    if (p < 0) {
+      armed = false
+      peak = 0
+      halfDone = false
+    } else if (p >= (ARM_RETURN_PCT / 100) * cost) {
+      armed = true
+    }
+    if (armed) peak = Math.max(peak, p)
+  }
+  return { armed, peakProfit: round2(peak), halfDone }
+}
+
 export function resolveUserHolding(fund: Fund, remote: HoldingsFile | null): HoldingData {
   if (!remote) return fund.holding
   const entry = remote.funds?.[fund.code]
@@ -160,19 +201,21 @@ export function resolveUserHolding(fund: Fund, remote: HoldingsFile | null): Hol
   const breakevenPct = metrics.netValue > 0 && metrics.cost > metrics.netValue
     ? Math.round((metrics.cost / metrics.netValue - 1) * 10000) / 100
     : 0
-  let armed = Boolean(entry.armed)
-  let peakProfit = Number(entry.peakProfit) || 0
-  if (armed || (metrics.netReturnPct !== null && metrics.netReturnPct >= ARM_RETURN_PCT)) {
-    armed = true
-    peakProfit = round2(Math.max(peakProfit, metrics.netProfit))
-  }
+  const replayed = replayArm(
+    lots,
+    fund.series,
+    fund.code,
+    Boolean(entry.armed),
+    Number(entry.peakProfit) || 0,
+    Boolean(entry.halfDone),
+  )
   return {
     asOf: remote.asOf || fund.latest,
     lots,
-    armed,
-    peakProfit,
-    halfDone: Boolean(entry.halfDone),
-    episode: entry.episode ?? { id: 0, buys: 0, addDone: false, lastNav: 0 },
+    armed: replayed.armed,
+    peakProfit: replayed.peakProfit,
+    halfDone: replayed.halfDone,
+    episode: entry.episode ?? { id: 0, buys: 0, addDone: false, lastNav: 0, lastBuyDay: '' },
     breakevenPct,
     extraCash: Math.max(0, round2(Number(entry.extraCash) || 0)),
     ...metrics,
@@ -181,28 +224,58 @@ export function resolveUserHolding(fund: Fund, remote: HoldingsFile | null): Hol
 
 export function calibrateLots(
   existingLots: HoldingLot[],
-  code: string,
-  evalDate: string,
+  conservativeConfirmDate: string,
   targetShares: number,
   targetCost: number,
 ): HoldingLot[] {
-  if (targetShares <= 0) return []
-  // Preserve any recent un-matured lots (<30d for active, <7d for index) so fee tiers are never wiped out on calibration.
-  const recent = existingLots.filter(l => l.shares > 0 && lotFeeRate(code, l.confirmDate, evalDate) > 0)
-  const recentShares = recent.reduce((s, l) => s + l.shares, 0)
-  const recentCost = recent.reduce((s, l) => s + l.cost, 0)
-  if (recentShares > 0 && targetShares > recentShares + 0.01) {
-    const baseShares = round2(targetShares - recentShares)
-    const baseCost = Math.max(0, round2(targetCost - recentCost))
-    return [{ confirmDate: '2026-11-01', shares: baseShares, cost: baseCost }, ...recent]
+  if (targetShares <= 0.005) return []
+  const cleaned = existingLots
+    .filter(l => (Number(l.shares) || 0) > 0.005)
+    .map(l => ({ confirmDate: l.confirmDate || '2026-11-01', shares: round2(l.shares), cost: round2(l.cost) }))
+  const oldTotal = round2(cleaned.reduce((s, l) => s + l.shares, 0))
+  let adjusted: { confirmDate: string; shares: number }[] = []
+
+  if (!cleaned.length) {
+    adjusted = [{ confirmDate: conservativeConfirmDate, shares: round2(targetShares) }]
+  } else if (targetShares > oldTotal + 0.01) {
+    // P1-3: any newly added shares discovered via calibration get a conservative confirmDate (1.5% tier)
+    adjusted = [
+      ...cleaned.map(l => ({ confirmDate: l.confirmDate, shares: l.shares })),
+      { confirmDate: conservativeConfirmDate, shares: round2(targetShares - oldTotal) },
+    ]
+  } else if (targetShares < oldTotal - 0.01) {
+    // P1-3: reduced shares consume oldest lots FIFO, preserving remaining recent lots' confirmDates
+    let toRemove = round2(oldTotal - targetShares)
+    for (const lot of cleaned) {
+      if (toRemove <= 0.005) {
+        adjusted.push({ confirmDate: lot.confirmDate, shares: lot.shares })
+        continue
+      }
+      const take = Math.min(lot.shares, toRemove)
+      toRemove = round2(toRemove - take)
+      if (lot.shares - take > 0.005) {
+        adjusted.push({ confirmDate: lot.confirmDate, shares: round2(lot.shares - take) })
+      }
+    }
+  } else {
+    adjusted = cleaned.map(l => ({ confirmDate: l.confirmDate, shares: l.shares }))
   }
-  return [{ confirmDate: '2026-11-01', shares: round2(targetShares), cost: Math.max(0, round2(targetCost)) }]
+
+  // P0-1: always distribute total cost across lots by weighted average cost (matching Alipay)
+  const finalTotal = adjusted.reduce((s, l) => s + l.shares, 0)
+  const avg = finalTotal > 0 ? Math.max(0, targetCost) / finalTotal : 0
+  return adjusted.map(l => ({
+    confirmDate: l.confirmDate,
+    shares: round2(l.shares),
+    cost: round2(l.shares * avg),
+  }))
 }
 
 export function buildHoldingsPayload(
   funds: Fund[],
   entries: Record<string, HoldingsFileEntry>,
   cashPool: number,
+  poolDraws: PoolDraw[],
   note?: string,
 ): HoldingsFile {
   const latestDay = funds[0]?.latest ?? new Date().toISOString().slice(0, 10)
@@ -217,13 +290,14 @@ export function buildHoldingsPayload(
       armed: hasPos ? Boolean(e.armed) : false,
       peakProfit: hasPos ? round2(Number(e.peakProfit) || 0) : 0,
       halfDone: hasPos ? Boolean(e.halfDone) : false,
-      episode: e.episode ?? { id: 0, buys: 0, addDone: false, lastNav: 0 },
+      episode: e.episode ?? { id: 0, buys: 0, addDone: false, lastNav: 0, lastBuyDay: '' },
       lots: hasPos ? (e.lots ?? []) : [],
     }
   }
   return {
     asOf: latestDay,
     cashPool: Math.max(0, round2(cashPool)),
+    poolDraws: poolDraws.slice(-60),
     note: note ?? `更新于 ${new Date().toLocaleDateString('zh-CN')}（对应 ${latestDay} 确认净值），直连写入 backend/holdings.json`,
     funds: ordered,
   }

@@ -23,7 +23,9 @@ const {
 } = usePortfolio()
 
 const overview = computed(() => market(data.value?.pulse, now.value, error.value))
-const rows = computed(() => data.value ? buildAllDecisions(data.value.funds, overview.value, remoteHoldings.value, data.value.cashPool ?? 0) : [])
+const rows = computed(() => data.value
+  ? buildAllDecisions(data.value.funds, overview.value, remoteHoldings.value, data.value.cashPool ?? 0, data.value.poolDraws ?? [])
+  : [])
 const chosen = computed(() => rows.value.find(row => row.fund.code === current.value?.code) ?? rows.value[0])
 const guide = useTemplateRef<HTMLDialogElement>('guide')
 const detail = useTemplateRef<HTMLElement>('detail')
@@ -96,6 +98,7 @@ function choose(code: string) {
       :funds="data.funds"
       :rows="rows"
       :default-cash-pool="data.cashPool ?? 0"
+      :default-pool-draws="data.poolDraws ?? []"
       :token="token"
       :has-token="hasToken"
       :remote-holdings="remoteHoldings"

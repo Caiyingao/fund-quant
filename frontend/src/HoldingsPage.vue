@@ -11,7 +11,7 @@ import {
   Plus,
   RefreshCw,
 } from '@lucide/vue'
-import { last, money, pct, price, signedMoney, type Fund, type HoldingLot } from './report'
+import { last, money, pct, price, signedMoney, type Fund, type HoldingLot, type PoolDraw } from './report'
 import type { DecisionRow } from './conditions'
 import {
   buildHoldingsPayload,
@@ -29,6 +29,7 @@ const props = defineProps<{
   funds: Fund[]
   rows: DecisionRow[]
   defaultCashPool: number
+  defaultPoolDraws: PoolDraw[]
   token: string
   hasToken: boolean
   remoteHoldings: HoldingsFile | null
@@ -135,6 +136,18 @@ function onProfitChange(code: string) {
   }
 }
 
+function getConfirmDate(fund: Fund): string {
+  const cn = new Date(Date.now() + 8 * 3600000).toISOString()
+  const clock = cn.slice(11, 16)
+  // P1-2: orders before 15:00 confirm at T+1 (nextConfirmDay); at/after 15:00 confirm at T+2 (after15ConfirmDay)
+  if (clock >= '15:00' && fund.after15ConfirmDay) return fund.after15ConfirmDay
+  return fund.nextConfirmDay ?? fund.forDay
+}
+
+function getTodayBeijing(): string {
+  return new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
+}
+
 function collectEntries(): Record<string, HoldingsFileEntry> {
   const entries: Record<string, HoldingsFileEntry> = {}
   for (const f of props.funds) {
@@ -158,8 +171,8 @@ function collectEntries(): Record<string, HoldingsFileEntry> {
       }
     }
     const targetShares = amount > 0 ? Math.round((amount / nav) * 100) / 100 : 0
-    const nextLots = calibrateLots(cur.lots, f.code, f.forDay, targetShares, cost)
-    // Preserve armed / peakProfit / halfDone / episode across calibration (only reset when cleared to 0)!
+    // P1-3: conservative confirmDate for any newly added shares found during Alipay calibration
+    const nextLots = calibrateLots(cur.lots, getConfirmDate(f), targetShares, cost)
     entries[f.code] = {
       amount: Math.round(amount * 100) / 100,
       returnPct: Math.round(returnPct * 100) / 100,
@@ -176,7 +189,8 @@ function collectEntries(): Record<string, HoldingsFileEntry> {
 
 function submitCalibration(fund?: Fund) {
   const pool = Math.max(0, Number(cashPoolInput.value) || 0)
-  const payload = buildHoldingsPayload(props.funds, collectEntries(), pool)
+  const draws = props.remoteHoldings?.poolDraws ?? props.defaultPoolDraws ?? []
+  const payload = buildHoldingsPayload(props.funds, collectEntries(), pool, draws)
   const msg = fund
     ? `Update ${fund.code} holding in backend/holdings.json`
     : 'Update holdings and cashPool in backend/holdings.json'
@@ -197,19 +211,27 @@ function submitQuick(fund: Fund) {
   const cur = resolveUserHolding(fund, props.remoteHoldings)
   const curRow = rowMap.value[fund.code]
   let pool = Math.max(0, Number(cashPoolInput.value) || 0)
+  const draws: PoolDraw[] = [...(props.remoteHoldings?.poolDraws ?? props.defaultPoolDraws ?? [])]
   let nextLots: HoldingLot[] = cur.lots.map(l => ({ ...l }))
   let nextEpisode = { ...cur.episode }
   let nextArmed = cur.armed
   let nextPeak = cur.peakProfit
   let nextHalf = cur.halfDone
+  const todayCn = getTodayBeijing()
 
   if (d.quickType === 'buy') {
     const addShares = Math.round((tradeAmt / execNav) * 100) / 100
-    // New lot confirmation date defaults to next trading day (fund.forDay) for accurate 7d/30d fee tracking.
-    nextLots.push({ confirmDate: fund.forDay, shares: addShares, cost: Math.round(tradeAmt * 100) / 100 })
+    // P1-2: T+1 confirmation date (or T+2 after 15:00 Beijing time)
+    nextLots.push({ confirmDate: getConfirmDate(fund), shares: addShares, cost: Math.round(tradeAmt * 100) / 100 })
+    // Re-distribute cost by weighted average across lots so cost accounting stays consistent with Alipay
+    const totSh = nextLots.reduce((s, l) => s + l.shares, 0)
+    const totC = nextLots.reduce((s, l) => s + l.cost, 0)
+    const avg = totSh > 0 ? totC / totSh : 0
+    nextLots = nextLots.map(l => ({ ...l, cost: Math.round(l.shares * avg * 100) / 100 }))
+
     const epId = fund.episodeId ?? 0
     if (nextEpisode.id !== epId) {
-      nextEpisode = { id: epId, buys: 0, addDone: false, lastNav: 0 }
+      nextEpisode = { id: epId, buys: 0, addDone: false, lastNav: 0, lastBuyDay: '' }
     }
     if (curRow?.dcaTier === 'strong') {
       nextEpisode.addDone = true
@@ -217,27 +239,35 @@ function submitQuick(fund: Fund) {
       nextEpisode.buys += 1
     }
     nextEpisode.lastNav = execNav
+    nextEpisode.lastBuyDay = todayCn
+    // P1-5: record draw for 20-trading-day 50% rolling cap
+    draws.push({ day: todayCn, amount: Math.round(tradeAmt * 100) / 100 })
     if (pool > 0) pool = Math.max(0, Math.round((pool - tradeAmt) * 100) / 100)
   } else {
     if (cur.shares <= 0) {
       showToast('当前为空仓，无法减仓')
       return
     }
-    let remShares = Math.min(cur.shares, Math.round((tradeAmt / execNav) * 100) / 100)
+    // P0-1: FIFO shares for redemption fee tiers, but allocate remaining cost by weighted average cost (matching Alipay)
+    const origShares = cur.lots.reduce((s, l) => s + l.shares, 0)
+    const origCost = cur.lots.reduce((s, l) => s + l.cost, 0)
+    const avgCost = origShares > 0 ? origCost / origShares : 0
+    const sellSharesTarget = Math.min(origShares, Math.round((tradeAmt / execNav) * 100) / 100)
+    let remShares = sellSharesTarget
     const kept: HoldingLot[] = []
     for (const lot of nextLots) {
       if (remShares <= 0.005) {
-        kept.push(lot)
+        kept.push({ confirmDate: lot.confirmDate, shares: lot.shares, cost: Math.round(lot.shares * avgCost * 100) / 100 })
         continue
       }
       const take = Math.min(lot.shares, remShares)
-      const ratio = take / lot.shares
       remShares = Math.max(0, remShares - take)
       if (lot.shares - take > 0.005) {
+        const remain = Math.round((lot.shares - take) * 100) / 100
         kept.push({
           confirmDate: lot.confirmDate,
-          shares: Math.round((lot.shares - take) * 100) / 100,
-          cost: Math.round(lot.cost * (1 - ratio) * 100) / 100,
+          shares: remain,
+          cost: Math.round(remain * avgCost * 100) / 100,
         })
       }
     }
@@ -246,7 +276,8 @@ function submitQuick(fund: Fund) {
       nextArmed = false
       nextPeak = 0
       nextHalf = false
-    } else if (curRow?.tone === 'reduce') {
+    } else if (cur.armed && origShares > 0 && sellSharesTarget >= origShares * 0.3) {
+      // P2: mark halfDone whenever trimming >= 30% while armed (even during intraday boundary check)
       nextHalf = true
     }
   }
@@ -268,7 +299,7 @@ function submitQuick(fund: Fund) {
     lots: nextLots,
   }
   const actionLabel = d.quickType === 'buy' ? `DCA +${tradeAmt.toFixed(2)}` : `Redeem -${tradeAmt.toFixed(2)}`
-  const payload = buildHoldingsPayload(props.funds, entries, pool)
+  const payload = buildHoldingsPayload(props.funds, entries, pool, draws)
   d.quickAmount = ''
   cashPoolInput.value = pool > 0 ? pool.toFixed(2) : '0'
   emit('commit', payload, `${actionLabel} ${fund.code} in backend/holdings.json`)
@@ -299,7 +330,8 @@ function clearToken() {
 
 async function copyJson() {
   const pool = Math.max(0, Number(cashPoolInput.value) || 0)
-  const text = JSON.stringify(buildHoldingsPayload(props.funds, collectEntries(), pool), null, 2)
+  const draws = props.remoteHoldings?.poolDraws ?? props.defaultPoolDraws ?? []
+  const text = JSON.stringify(buildHoldingsPayload(props.funds, collectEntries(), pool, draws), null, 2)
   try {
     await navigator.clipboard.writeText(text)
     copied.value = true

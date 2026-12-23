@@ -55,40 +55,42 @@ def estimate_disclosure_date(period_end_str):
 
 
 def fetch_top10_quarters(fund_code):
-    """Fetch recent 2 disclosed quarters with report end dates to prevent look-ahead bias on quarter transitions."""
+    """Fetch recent disclosed quarters across current & prior year to avoid look-ahead bias at year start."""
     if fund_code in FACTORS:
         return []
-    url = f"https://fundf10.eastmoney.com/FundArchivesDatas.aspx?type=jjcc&code={fund_code}&topline=10"
-    try:
-        r = requests.get(url, headers=EM_HEADERS, timeout=10)
-        r.raise_for_status()
-        text = r.text
-        # Pair each quarter header date (截止至：YYYY-MM-DD) with its following tbody
-        blocks = re.findall(r"截止至[：:]\s*<font[^>]*>(\d{4}-\d{2}-\d{2})</font>.*?<tbody[^>]*>(.*?)</tbody>", text, re.S | re.I)
-        quarters = []
-        for end_day, tbody in blocks[:2]:
-            holdings = []
-            for row in re.findall(r"<tr[^>]*>(.*?)</tr>", tbody, re.S | re.I):
-                tds = [re.sub(r"<[^>]+>", "", td).strip() for td in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S | re.I)]
-                stk = next((x for x in tds if re.fullmatch(r"\d{5,6}", x)), None)
-                pct_str = next((x for x in tds if x.endswith("%")), None)
-                if stk and pct_str:
-                    try:
-                        w = float(pct_str.rstrip("%"))
-                        if w > 0:
-                            holdings.append((to_tencent_symbol(stk), w))
-                    except ValueError:
-                        continue
-            if holdings:
-                quarters.append(dict(
-                    periodEnd=end_day,
-                    disclosedAfter=estimate_disclosure_date(end_day),
-                    holdings=holdings[:10],
-                ))
-        return quarters
-    except requests.RequestException as err:
-        print(fund_code, "季报重仓拉取失败", type(err).__name__)
-        return []
+    now_year = datetime.now(TZ).year
+    seen = {}
+    for yr in (now_year, now_year - 1):
+        url = f"https://fundf10.eastmoney.com/FundArchivesDatas.aspx?type=jjcc&code={fund_code}&topline=10&year={yr}"
+        try:
+            r = requests.get(url, headers=EM_HEADERS, timeout=10)
+            r.raise_for_status()
+            blocks = re.findall(r"截止至[：:]\s*<font[^>]*>(\d{4}-\d{2}-\d{2})</font>.*?<tbody[^>]*>(.*?)</tbody>", r.text, re.S | re.I)
+            for end_day, tbody in blocks:
+                if end_day in seen:
+                    continue
+                holdings = []
+                for row in re.findall(r"<tr[^>]*>(.*?)</tr>", tbody, re.S | re.I):
+                    tds = [re.sub(r"<[^>]+>", "", td).strip() for td in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S | re.I)]
+                    stk = next((x for x in tds if re.fullmatch(r"\d{5,6}", x)), None)
+                    pct_str = next((x for x in tds if x.endswith("%")), None)
+                    if stk and pct_str:
+                        try:
+                            w = float(pct_str.rstrip("%"))
+                            if w > 0:
+                                holdings.append((to_tencent_symbol(stk), w))
+                        except ValueError:
+                            continue
+                if holdings:
+                    seen[end_day] = dict(
+                        periodEnd=end_day,
+                        disclosedAfter=estimate_disclosure_date(end_day),
+                        holdings=holdings[:10],
+                    )
+        except requests.RequestException as err:
+            print(fund_code, f"{yr}季报重仓拉取失败", type(err).__name__)
+    quarters = [seen[k] for k in sorted(seen, reverse=True)]
+    return quarters[:4]
 
 
 def _parse_qq_bars(symbol, payload):
@@ -263,8 +265,11 @@ def fit(fund, prices, quarters, tail_errors):
             ok = True
             for k in range(1, len(rows)):
                 d_prev, d_cur = rows[k - 1][0], rows[k][0]
-                # Pick latest quarter whose disclosure date <= d_cur (or fallback to oldest fetched quarter)
-                q_active = next((q for q in quarters if q["disclosedAfter"] <= d_cur), quarters[-1])
+                # P1-4: strictly require an ALREADY-disclosed quarter (disclosedAfter <= d_cur); never fall back to future quarters!
+                q_active = next((q for q in quarters if q["disclosedAfter"] <= d_cur), None)
+                if q_active is None:
+                    ok = False
+                    break
                 q_holdings = [(sym, w) for sym, w in q_active["holdings"] if len(prices.get(sym, {})) >= 80]
                 q_w_total = sum(w for _, w in q_holdings)
                 w_sum, r_sum = 0.0, 0.0
@@ -393,6 +398,7 @@ def decide_holding(fund, move, eval_day):
         half_done=bool(holding.get("halfDone", False)),
         episode_id=ep_id,
         saved_episode=holding.get("episode"),
+        eval_day=eval_day,
         free_shares=lot_metrics["freeShares"],
         fee05_shares=lot_metrics["fee05Shares"],
         fee15_shares=lot_metrics["fee15Shares"],

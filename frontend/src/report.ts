@@ -21,6 +21,12 @@ export interface EpisodeState {
   buys: number
   addDone: boolean
   lastNav: number
+  lastBuyDay?: string
+}
+
+export interface PoolDraw {
+  day: string
+  amount: number
 }
 
 export interface HoldingData {
@@ -68,6 +74,8 @@ export interface AllocationPlan {
   suggestedPct: number
   suggestedAmount: number
   mom20Pct: number
+  used20dAmount?: number
+  rem20dAmount?: number
 }
 
 export interface Triggers {
@@ -88,6 +96,8 @@ export interface Fund {
   name: string
   latest: string
   forDay: string
+  nextConfirmDay?: string
+  after15ConfirmDay?: string
   stage: number
   locked: boolean
   signal: string
@@ -144,6 +154,7 @@ export interface Report {
   generated: string
   engine: string
   cashPool?: number
+  poolDraws?: PoolDraw[]
   holdingsNote?: string
   funds: Fund[]
   pulse?: Pulse

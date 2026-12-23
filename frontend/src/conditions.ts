@@ -8,6 +8,7 @@ import {
   type Fund,
   type HoldingData,
   type HoldingState,
+  type PoolDraw,
   type Pulse,
   type Snapshot,
 } from './report'
@@ -19,6 +20,7 @@ const FLOOR_BAND_HIGH_PCT = 6.0
 const HALF_PEAK_PCT = 20.0
 const HALF_KEEP_RATIO = 0.50
 const DOWN_CONFIRM_DAYS = 2
+const STABLE_COOLDOWN_DAYS = 10
 
 export const shortNames: Record<string, string> = {
   '024481': '财通品质甄选 C',
@@ -47,6 +49,7 @@ export function evaluateAction(params: {
   halfDone: boolean
   episodeId: number
   savedEpisode: EpisodeState
+  daysSinceLastBuy: number
   freeShares: number
   fee05Shares: number
   fee15Shares: number
@@ -57,7 +60,7 @@ export function evaluateAction(params: {
   const {
     nav, ma20, ma60, ma20FiveAgo, ma20Streak, fullStreak, downStreak,
     sigma20Pct, volRegime, shares, cost, netProfit, netReturnPct,
-    armed, peakProfit, halfDone, episodeId, savedEpisode,
+    armed, peakProfit, halfDone, episodeId, savedEpisode, daysSinceLastBuy,
     freeShares, fee05Shares, fee15Shares, fee15Unlock, extraCash, locked,
   } = params
 
@@ -84,8 +87,11 @@ export function evaluateAction(params: {
   }
 
   if (shares > 0) {
-    const effectiveArmed = armed || (netReturnPct !== null && netReturnPct >= ARM_RETURN_PCT)
-    const effectivePeak = effectiveArmed ? Math.max(peakProfit || 0, netProfit) : (peakProfit || 0)
+    // P1-1: automatically disarm if profit falls below 0 so LOSS-mode DCA stays reachable
+    const effectiveArmed = netProfit < 0
+      ? false
+      : (armed || (netReturnPct !== null && netReturnPct >= ARM_RETURN_PCT))
+    const effectivePeak = effectiveArmed ? Math.max(peakProfit || 0, netProfit) : 0
     const safeFloor = (SAFE_FLOOR_PCT / 100) * cost
     const floorHi = (FLOOR_BAND_HIGH_PCT / 100) * cost
     const halfPeakReq = (HALF_PEAK_PCT / 100) * cost
@@ -227,6 +233,15 @@ export function evaluateAction(params: {
           reason: '本轮站上 20 日线周期的企稳补仓已用完，等 20/60 金叉连站 5 日再考虑二次加仓',
         }
       }
+      if (daysSinceLastBuy < STABLE_COOLDOWN_DAYS) {
+        return {
+          state: 'LOSS',
+          action: '冷却期内 · 暂缓补',
+          tone: 'hold',
+          dcaTier: null,
+          reason: `距上次补仓仅 ${daysSinceLastBuy} 个交易日，需间隔满 ${STABLE_COOLDOWN_DAYS} 个交易日再补`,
+        }
+      }
       if (!devOk) {
         return {
           state: 'LOSS',
@@ -271,6 +286,16 @@ export function evaluateAction(params: {
     return { state: 'EMPTY', action: '观望不买', tone: 'wait', dcaTier: null, reason: '刚完成赎回，处于等待期内暂不建仓' }
   }
   return { state: 'EMPTY', action: '观望不买', tone: 'wait', dcaTier: null, reason: '尚未满足多头企稳入场条件，继续观望' }
+}
+
+function countTradingDaysSince(series: Fund['series'], startDay: string | undefined, evalDay: string): number {
+  if (!startDay || startDay >= evalDay) return startDay ? 0 : 999
+  let cnt = 0
+  for (const r of series) {
+    if (r[0] > startDay && r[0] <= evalDay) cnt++
+  }
+  if (evalDay > series[series.length - 1][0]) cnt++
+  return cnt
 }
 
 export function evaluateTentative(fund: Fund, holding: HoldingData, move: number, evalDay: string): ActionAdvice {
@@ -329,6 +354,7 @@ export function evaluateTentative(fund: Fund, holding: HoldingData, move: number
     halfDone: holding.halfDone,
     episodeId: epId,
     savedEpisode: holding.episode,
+    daysSinceLastBuy: countTradingDaysSince(series, holding.episode.lastBuyDay, evalDay),
     freeShares: lotMetrics.freeShares,
     fee05Shares: lotMetrics.fee05Shares,
     fee15Shares: lotMetrics.fee15Shares,
@@ -413,6 +439,7 @@ const shortActionLabel = (action: string) => {
   const map: Record<string, string> = {
     '躺平持有 · 严禁补仓': '躺平 · 禁补',
     '企稳观察 · 暂缓补': '企稳观察',
+    '冷却期内 · 暂缓补': '冷却暂缓',
     '偏离过大 · 等回踩': '偏离等回踩',
     '本轮已补 · 等趋势转强': '本轮已补',
     '本轮已加 · 持有等待': '本轮已加',
@@ -470,8 +497,10 @@ export function buildAllDecisions(
   marketState: Market,
   remoteHoldings: HoldingsFile | null,
   defaultCashPool: number,
+  defaultPoolDraws: PoolDraw[],
 ): DecisionRow[] {
   const cashPool = remoteHoldings?.cashPool ?? defaultCashPool ?? 0
+  const poolDraws = remoteHoldings?.poolDraws ?? defaultPoolDraws ?? []
   const rows: DecisionRow[] = funds.map(fund => {
     const [, nav, fast, slow] = last(fund)
     const ma20FiveAgo = fund.series.length >= 6 ? fund.series[fund.series.length - 6][2] : fund.series[0][2]
@@ -511,6 +540,7 @@ export function buildAllDecisions(
       halfDone: holding.halfDone,
       episodeId: fund.episodeId ?? 0,
       savedEpisode: holding.episode,
+      daysSinceLastBuy: countTradingDaysSince(fund.series, holding.episode.lastBuyDay, fund.forDay),
       freeShares: holding.freeShares,
       fee05Shares: holding.fee05Shares,
       fee15Shares: holding.fee15Shares,
@@ -608,13 +638,22 @@ export function buildAllDecisions(
     }
   })
 
-  // Cross-fund cash pool allocation (priority by signal tier + 20d relative strength, NEVER loss depth)
-  const totalCost = rows.reduce((s, r) => s + r.holding.cost, 0)
+  // Cross-fund cash pool allocation: 30% daily cap, 50% 20-trading-day rolling cap (P1-5), post-buy 30% concentration cap (P2)
+  let totalCost = rows.reduce((s, r) => s + r.holding.cost, 0)
+  const sampleSeries = funds[0]?.series ?? []
+  const winStartDay = sampleSeries.length >= 20 ? sampleSeries[sampleSeries.length - 20][0] : '2000-01-01'
+  const used20d = poolDraws.reduce((s, d) => (d.day >= winStartDay ? s + (Number(d.amount) || 0) : s), 0)
+  const startPool = cashPool + used20d
+  const rem20dAmt = Math.max(0, 0.50 * startPool - used20d)
+  let dailyRemAmt = cashPool > 0 ? Math.min(0.30 * cashPool, rem20dAmt) : 0
+
   const candidates: DecisionRow[] = []
   for (const r of rows) {
     const share = totalCost > 0 ? r.holding.cost / totalCost : 0
     r.allocation.costSharePct = Math.round(share * 1000) / 10
     r.allocation.cappedByConcentration = share >= 0.30 && r.dcaTier !== null
+    r.allocation.used20dAmount = Math.round(used20d * 100) / 100
+    r.allocation.rem20dAmount = Math.round(rem20dAmt * 100) / 100
     if (r.dcaTier && share < 0.30) candidates.push(r)
   }
   candidates.sort((a, b) => {
@@ -624,15 +663,32 @@ export function buildAllDecisions(
     if (b.allocation.mom20Pct !== a.allocation.mom20Pct) return b.allocation.mom20Pct - a.allocation.mom20Pct
     return a.holding.breakevenPct - b.holding.breakevenPct
   })
-  let dailyRem = 30.0
+  let dailyRemPct = 30.0
   candidates.forEach((r, idx) => {
     let base = r.dcaTier === 'strong' ? 20.0 : 10.0
     if (r.fund.volatility?.regime === '高波动') base *= 0.5
-    const alloc = Math.min(base, dailyRem)
-    dailyRem = Math.max(0, dailyRem - alloc)
-    r.allocation.priority = idx + 1
-    r.allocation.suggestedPct = Math.round(alloc * 10) / 10
-    r.allocation.suggestedAmount = cashPool > 0 ? Math.round(cashPool * alloc) / 100 : 0
+    const alloc = Math.min(base, dailyRemPct)
+    if (cashPool > 0) {
+      let candAmt = Math.min((cashPool * alloc) / 100, dailyRemAmt)
+      const maxConcAmt = totalCost > 0 ? Math.max(0, (0.30 * totalCost - r.holding.cost) / 0.70) : candAmt
+      candAmt = Math.min(candAmt, maxConcAmt)
+      if (candAmt < 10) {
+        if (maxConcAmt < 10) r.allocation.cappedByConcentration = true
+        return
+      }
+      const actualPct = (candAmt / cashPool) * 100
+      dailyRemAmt = Math.max(0, dailyRemAmt - candAmt)
+      dailyRemPct = Math.max(0, dailyRemPct - actualPct)
+      totalCost += candAmt
+      r.allocation.priority = idx + 1
+      r.allocation.suggestedPct = Math.round(actualPct * 10) / 10
+      r.allocation.suggestedAmount = Math.round(candAmt * 100) / 100
+    } else {
+      dailyRemPct = Math.max(0, dailyRemPct - alloc)
+      r.allocation.priority = idx + 1
+      r.allocation.suggestedPct = Math.round(alloc * 10) / 10
+      r.allocation.suggestedAmount = 0
+    }
   })
 
   return rows
