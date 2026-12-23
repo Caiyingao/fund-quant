@@ -8,10 +8,10 @@ defineEmits<{ select: [code: string] }>()
 </script>
 
 <template>
-  <section class="list" aria-label="五只基金今日买卖决策列表">
+  <section class="list" aria-label="五只基金今日操作列表">
     <div class="line head">
       <span>基金 / 你的持仓</span>
-      <span>今日操作</span>
+      <span>今日建议</span>
     </div>
     <button
       v-for="row in rows"
@@ -34,7 +34,7 @@ defineEmits<{ select: [code: string] }>()
             <b v-if="row.holding.returnPct !== null" :class="row.holding.returnPct >= 0 ? 'up' : 'down'">
               {{ pct(row.holding.returnPct, 1) }}
             </b>
-            <span v-if="row.holding.extraCash > 0" class="extra">+预算</span>
+            <span v-if="row.holding.breakevenPct > 0" class="be-tag">回本需+{{ row.holding.breakevenPct.toFixed(0) }}%</span>
           </template>
           <template v-else>空仓</template>
           <span class="dot">·</span>
@@ -50,8 +50,8 @@ defineEmits<{ select: [code: string] }>()
     </button>
 
     <div class="tip">
-      <p><strong>禁补 · 减仓</strong>20 日线低于 60 日线且已深跌超卖：严禁抄底补仓，等反弹近 20 日线分批减仓。</p>
-      <p><strong>买 / 加 / 卖</strong>右侧 20/60 趋势信号，点击单只查看精准触发涨跌幅与年线位置。</p>
+      <p><strong>亏损不割肉</strong>净值未站上 20 日线时躺平禁补，随机定投先攒着；站稳 20 日线再提示补仓拉低成本。</p>
+      <p><strong>回本后保护</strong>转盈后自动开启「高点回撤 15% 止盈一半」与「20/60 死叉落袋」，锁住利润。</p>
     </div>
   </section>
 </template>
@@ -114,12 +114,12 @@ defineEmits<{ select: [code: string] }>()
   color: #4f645c;
 }
 .holding-line b { font-weight: 620; }
-.extra {
+.be-tag {
   font-size: 10.5px;
   padding: 0 5px;
   border-radius: 4px;
-  background: #e2f3ec;
-  color: #0b6d58;
+  background: #f2f4f3;
+  color: #5b7068;
 }
 .dot { color: #a7b8b1; }
 .hint { color: #677d74; }

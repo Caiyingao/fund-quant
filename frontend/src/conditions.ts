@@ -9,80 +9,98 @@ export const shortNames: Record<string, string> = {
   '016874': '广发远见智选 C',
 }
 
-export const positions = ['空仓', '一档', '两档']
-
 export function evaluateAction(params: {
   nav: number
   ma20: number
   ma60: number
-  prevUp: boolean
-  streak: number
+  prevMa20: number
+  ma20Streak: number
+  fullStreak: number
   shares: number
   extraCash: number
   returnPct: number | null
+  peakNav: number
   locked: boolean
 }): ActionAdvice {
-  const { nav, ma20, ma60, prevUp, streak, shares, extraCash, returnPct, locked } = params
+  const { nav, ma20, ma60, prevMa20, ma20Streak, fullStreak, shares, extraCash, returnPct, peakNav, locked } = params
   const up = ma20 > ma60
   const above20 = nav > ma20
-  const dev60 = (nav / ma60 - 1) * 100
 
   if (shares > 0) {
-    if (!up) {
-      if (prevUp) {
+    const isProfit = returnPct !== null && returnPct >= 0
+    if (!isProfit) {
+      if (up && above20 && fullStreak >= 5) {
         return {
-          action: '建议卖出',
-          tone: 'sell',
-          reason: '20 日线刚下穿 60 日线，触发右侧趋势卖出',
+          action: '趋势转强 · 积极补仓',
+          tone: 'add',
+          reason: '20 日线高于 60 日线且连续 5 日站稳 20 日线上方，右侧趋势确立，可把攒下的定投打入加速解套',
         }
       }
-      const oversold = dev60 <= -10 || (returnPct !== null && returnPct <= -20)
-      if (oversold) {
+      if (above20 && (ma20 >= prevMa20 || ma20Streak >= 3)) {
         return {
-          action: '严禁补仓 · 反弹减仓',
-          tone: 'reduce',
-          reason: `趋势仍空头且已深跌超卖（低于 60 日线 ${Math.abs(dev60).toFixed(1)}%），严禁抄底补仓；等反弹靠近 20 日线或反抽无力时分批减仓`,
+          action: '企稳可补仓',
+          tone: 'buy',
+          reason: `净值已站上 20 日线且短期趋势企稳（连续站上 ${ma20Streak} 日），可分批补仓拉低成本，不再盲接飞刀`,
         }
       }
+      if (above20) {
+        return {
+          action: '企稳观察 · 暂缓补',
+          tone: 'hold',
+          reason: '净值刚站上 20 日线但均线仍向下，待连续站稳 3 日或 20 日线拐平后再补仓',
+        }
+      }
+      const gapPct = (ma20 / nav - 1) * 100
       return {
-        action: '建议卖出',
+        action: '躺平持有 · 严禁补仓',
+        tone: 'wait',
+        reason: `当前亏损不割肉，但净值仍在 20 日线下方（差 +${gapPct.toFixed(1)}% 站上），严禁半山腰抄底，随机定投先攒现金`,
+      }
+    }
+
+    if (!up) {
+      return {
+        action: '趋势转弱 · 落袋清仓',
         tone: 'sell',
-        reason: `20 日线低于 60 日线（偏离 ${dev60.toFixed(1)}%），趋势未修复按纪律退出`,
+        reason: '已回本转盈且 20 日线跌破 60 日线，按右侧趋势纪律落袋为安',
+      }
+    }
+    if (peakNav > 0) {
+      const ddPct = (nav / peakNav - 1) * 100
+      if (ddPct <= -15.0) {
+        return {
+          action: '盈利回撤 · 止盈一半',
+          tone: 'reduce',
+          reason: `已从盈利期高点回撤 ${Math.abs(ddPct).toFixed(1)}%（触及 15% 保护线），先止盈一半锁住利润`,
+        }
       }
     }
     if (!above20) {
       return {
         action: '持有观察',
         tone: 'hold',
-        reason: '20 日线已高于 60 日线，但净值尚未站上 20 日线，暂不加仓',
+        reason: '盈利多头但净值暂回落至 20 日线下方，暂不加仓，盯紧 15% 回撤保护线与 20/60 均线',
       }
     }
-    if (extraCash > 0) {
-      if (streak >= 5) {
-        return {
-          action: '建议加仓',
-          tone: 'add',
-          reason: '趋势多头且连续 5 个净值日站稳 20 日线上方，触发加仓',
-        }
-      }
+    if (extraCash > 0 && fullStreak >= 5) {
       return {
-        action: '持有待加',
-        tone: 'hold',
-        reason: `趋势多头且站上 20 日线，加仓条件已连续满足 ${streak} / 5 天`,
+        action: '建议加仓',
+        tone: 'add',
+        reason: '盈利趋势健康且连续 5 日站稳 20 日线上方，可动用预留资金加仓',
       }
     }
     return {
       action: '继续持有',
       tone: 'hold',
-      reason: '20 日线高于 60 日线且净值站稳 20 日线上方，当前满仓继续持有',
+      reason: '已盈利且趋势多头站稳 20 日线，坐稳拿住主升浪',
     }
   }
 
-  if (!up) {
+  if (up && above20 && !locked) {
     return {
-      action: '观望不买',
-      tone: 'wait',
-      reason: '20 日线未高于 60 日线，空头趋势不入场',
+      action: '建议买入',
+      tone: 'buy',
+      reason: '20 日线高于 60 日线且净值站上 20 日线，可首次建仓半数预算',
     }
   }
   if (locked) {
@@ -92,17 +110,10 @@ export function evaluateAction(params: {
       reason: '刚完成赎回，处于等待期内暂不建仓',
     }
   }
-  if (!above20) {
-    return {
-      action: '观望不买',
-      tone: 'wait',
-      reason: '20 日线已高于 60 日线，等待净值站上 20 日线后首次建仓',
-    }
-  }
   return {
-    action: '建议买入',
-    tone: 'buy',
-    reason: '20 日线高于 60 日线且净值站上 20 日线，可首次建仓半数预算',
+    action: '观望不买',
+    tone: 'wait',
+    reason: '尚未同时满足 20 日线高于 60 日线且净值站上 20 日线，继续观望',
   }
 }
 
@@ -114,13 +125,20 @@ export function evaluateTentative(fund: Fund, holding: HoldingData, move: number
   const sum59 = series.slice(-59).reduce((acc, r) => acc + r[1], 0)
   const fast = (sum19 + nav) / 20
   const slow = (sum59 + nav) / 60
-  const prevUp = lastRow[2] > lastRow[3]
-  let streak = 0
+  let ma20Streak = 0
+  if (nav > fast) {
+    ma20Streak = 1
+    for (const r of series.slice(-4).reverse()) {
+      if (!(r[1] > r[2])) break
+      ma20Streak++
+    }
+  }
+  let fullStreak = 0
   if (nav > fast && fast > slow) {
-    streak = 1
+    fullStreak = 1
     for (const r of series.slice(-4).reverse()) {
       if (!(r[1] > r[2] && r[2] > r[3])) break
-      streak++
+      fullStreak++
     }
   }
   const estReturn = holding.shares > 0 && holding.cost > 0
@@ -130,11 +148,13 @@ export function evaluateTentative(fund: Fund, holding: HoldingData, move: number
     nav,
     ma20: fast,
     ma60: slow,
-    prevUp,
-    streak,
+    prevMa20: lastRow[2],
+    ma20Streak,
+    fullStreak,
     shares: holding.shares,
     extraCash: holding.extraCash,
     returnPct: estReturn,
+    peakNav: Math.max(holding.peakNav || nav, nav),
     locked: fund.locked,
   })
 }
@@ -185,10 +205,11 @@ export interface DecisionRow {
   nav: number
   fast: number
   slow: number
-  streak: number
+  ma20Streak: number
+  fullStreak: number
   holding: HoldingData
   holdingLabel: string
-  /** Final displayed today action combining live estimate (if valid) or confirmed NAV */
+  isLossMode: boolean
   action: string
   shortAction: string
   tone: ActionTone
@@ -207,36 +228,40 @@ export interface DecisionRow {
 }
 
 const shortActionLabel = (action: string) => {
-  if (action === '严禁补仓 · 反弹减仓') return '禁补 · 减仓'
-  return action
+  const map: Record<string, string> = {
+    '躺平持有 · 严禁补仓': '躺平 · 禁补',
+    '企稳观察 · 暂缓补': '企稳观察',
+    '趋势转强 · 积极补仓': '积极补仓',
+    '盈利回撤 · 止盈一半': '止盈一半',
+    '趋势转弱 · 落袋清仓': '落袋清仓',
+  }
+  return map[action] ?? action
 }
 
 export function describeTriggers(fund: Fund, nav: number, fast: number, slow: number) {
   const { standMa20Pct, cross2060Pct } = fund.triggers
   const ma20Hint = nav > fast
     ? `已站上 20 日线（跌破需 ${pct(standMa20Pct, 1)}）`
-    : `站上 20 日线需今日涨 ${pct(Math.max(0.01, standMa20Pct), 1)}`
+    : `站上 20 日线（企稳门槛）需今日涨 ${pct(Math.max(0.01, standMa20Pct), 1)}`
 
   let crossHint: string
   let triggerSummary: string
   if (cross2060Pct === null || cross2060Pct < -20) {
     crossHint = '20/60 均线处于稳固多头区，单日不易死叉'
-    triggerSummary = nav > fast ? '趋势多头 · 已站稳 MA20' : `趋势多头 · 差 ${pct(standMa20Pct, 1)} 站上 MA20`
+    triggerSummary = nav > fast ? '多头已站稳 MA20' : `距站上 MA20 差 ${pct(standMa20Pct, 1)}`
   } else if (cross2060Pct > 20) {
-    crossHint = '20/60 均线深度空头，单日无法金叉转强'
-    triggerSummary = `深度空头 · 距 MA20 差 ${pct(standMa20Pct, 1)}`
+    crossHint = '20/60 均线仍在空头区，先盯紧能否站上 20 日线企稳'
+    triggerSummary = `距企稳(MA20)差 ${pct(standMa20Pct, 1)}`
   } else if (fast <= slow) {
     crossHint = cross2060Pct <= 0
       ? `今日不跌超 ${pct(cross2060Pct, 1)} 即 20/60 金叉转强`
       : `今日涨超 ${pct(cross2060Pct, 1)} 即 20/60 金叉转强`
-    triggerSummary = cross2060Pct <= 0
-      ? `贴近金叉（不跌超 ${pct(cross2060Pct, 1)} 转强）`
-      : `距金叉 ${pct(cross2060Pct, 1)}`
+    triggerSummary = `距 MA20 ${pct(standMa20Pct, 1)} · 贴近金叉`
   } else {
     crossHint = cross2060Pct >= 0
       ? `今日需涨超 ${pct(cross2060Pct, 1)} 才能保住 20/60 多头`
-      : `今日跌破 ${pct(cross2060Pct, 1)} 将触发 20/60 死叉卖出`
-    triggerSummary = `多头保护线 ${pct(cross2060Pct, 1)}`
+      : `今日跌破 ${pct(cross2060Pct, 1)} 将触发 20/60 死叉`
+    triggerSummary = `距 MA20 ${pct(standMa20Pct, 1)}`
   }
   return { ma20Hint, crossHint, triggerSummary }
 }
@@ -255,26 +280,36 @@ export function describeLongMA(fund: Fund) {
 export function buildDecision(fund: Fund, marketState: Market, remoteHoldings: HoldingsFile | null): DecisionRow {
   const [, nav, fast, slow] = last(fund)
   const prev = fund.series[fund.series.length - 2]
-  let streak = 0
+  let ma20Streak = 0
+  for (const r of fund.series.slice(-5).reverse()) {
+    if (!(r[1] > r[2])) break
+    ma20Streak++
+  }
+  let fullStreak = 0
   for (const r of fund.series.slice(-5).reverse()) {
     if (!(r[1] > r[2] && r[2] > r[3])) break
-    streak++
+    fullStreak++
   }
 
   const holding = resolveUserHolding(fund, remoteHoldings)
+  const isLossMode = holding.shares > 0 && holding.returnPct !== null && holding.returnPct < 0
   const holdingLabel = holding.shares <= 0
-    ? (holding.extraCash > 0 ? '空仓待建' : '空仓')
-    : (holding.extraCash > 0 ? '持仓 · 留有加仓金' : '已满仓')
+    ? '空仓'
+    : isLossMode
+      ? '亏损解套模式 · 绝不割肉'
+      : '盈利保护模式 · 已开启 15% 回撤止盈'
 
   const confirmedAdvice = evaluateAction({
     nav,
     ma20: fast,
     ma60: slow,
-    prevUp: prev[2] > prev[3],
-    streak,
+    prevMa20: prev[2],
+    ma20Streak,
+    fullStreak,
     shares: holding.shares,
     extraCash: holding.extraCash,
     returnPct: holding.returnPct,
+    peakNav: holding.peakNav,
     locked: fund.locked,
   })
 
@@ -301,7 +336,7 @@ export function buildDecision(fund: Fund, marketState: Market, remoteHoldings: H
     if (lowAdvice.action !== liveAdvice.action || highAdvice.action !== liveAdvice.action) {
       action = '临界核对'
       tone = 'pause'
-      reason = `盘中估算 ${pct(estMove)}（误差带 ±${band.toFixed(2)}%）跨越触发边界（可能为「${lowAdvice.action}」或「${highAdvice.action}」），请结合临界值人工核对`
+      reason = `盘中估算 ${pct(estMove)}（误差带 ±${band.toFixed(2)}%）跨越边界（可能为「${lowAdvice.action}」或「${highAdvice.action}」），请结合临界值人工核对`
     } else {
       action = liveAdvice.action
       tone = liveAdvice.tone
@@ -320,9 +355,11 @@ export function buildDecision(fund: Fund, marketState: Market, remoteHoldings: H
     nav,
     fast,
     slow,
-    streak,
+    ma20Streak,
+    fullStreak,
     holding,
     holdingLabel,
+    isLossMode,
     action,
     shortAction: shortActionLabel(action),
     tone,

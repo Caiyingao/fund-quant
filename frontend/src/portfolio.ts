@@ -73,6 +73,8 @@ export function resolveUserHolding(fund: Fund, remote: HoldingsFile | null): Hol
       amount: 0,
       profit: 0,
       returnPct: null,
+      breakevenPct: 0,
+      peakNav: latestNav,
       extraCash,
     }
   }
@@ -83,6 +85,8 @@ export function resolveUserHolding(fund: Fund, remote: HoldingsFile | null): Hol
   const amount = round2(shares * latestNav)
   const profit = round2(amount - cost)
   const returnPct = cost > 0 ? Math.round((amount / cost - 1) * 10000) / 100 : null
+  const breakevenPct = amount > 0 && cost > amount ? Math.round((cost / amount - 1) * 10000) / 100 : 0
+  const peakNav = Math.max(fund.holding.peakNav || latestNav, latestNav)
   return {
     asOf: remote.asOf || fund.latest,
     shares,
@@ -90,6 +94,8 @@ export function resolveUserHolding(fund: Fund, remote: HoldingsFile | null): Hol
     amount,
     profit,
     returnPct,
+    breakevenPct,
+    peakNav,
     extraCash,
   }
 }

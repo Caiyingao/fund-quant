@@ -1,4 +1,4 @@
-"""Publish deterministic daily scenarios and position-aware advice from confirmed public NAVs."""
+"""Publish deterministic scenarios and loss-safe holding advice from confirmed public NAVs."""
 import json
 import math
 import os
@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import numpy as np
 import pandas as pd
 import requests
 import xalpha as xa
@@ -47,6 +48,8 @@ def download(code):
     warmup = "2025-11-06" if code == "024481" else "2025-10-31"
     full_rows = []
     rows = []
+    adj_factor = 1.0
+    dividend_days = []
     for point in json.loads(match[1]):
         day = datetime.fromtimestamp(point["x"] / 1000, TZ).date().isoformat()
         nav = float(point["y"])
@@ -54,12 +57,22 @@ def download(code):
             if day >= warmup:
                 raise ValueError(f"{code} {day} 净值异常")
             continue
-        full_rows.append([day, nav])
+        unit_money = point.get("unitMoney")
+        if unit_money:
+            m_div = re.search(r"(\d+(?:\.\d+)?)", str(unit_money))
+            if m_div:
+                div = float(m_div.group(1))
+                if div > 0:
+                    adj_factor *= (nav + div) / nav
+                    if day >= warmup:
+                        dividend_days.append(f"{day}({unit_money})")
+        adj_nav = round(nav * adj_factor, 6)
+        full_rows.append([day, nav, adj_nav])
         if day < warmup:
             continue
-        if point.get("unitMoney"):
-            raise ValueError(f"{code} {day} 分红或折算需要重新处理")
-        rows.append([day, nav])
+        rows.append([day, nav, adj_nav])
+    if dividend_days:
+        print(f"::warning::{code} 检测到分红/折算 {','.join(dividend_days)}，均线已按复权净值平滑处理")
     if len(rows) < 61 or rows[-1][0] < FIRST:
         raise ValueError(f"{code} 数据不足")
     expected = [d for d in opendate if rows[0][0] <= d <= rows[-1][0]]
@@ -71,69 +84,124 @@ def download(code):
 def rolling_ma_map(full_rows, window):
     result = {}
     running = 0.0
-    for idx, (day, nav) in enumerate(full_rows):
+    for idx, row in enumerate(full_rows):
+        nav = row[1]
         running += nav
         if idx >= window:
             running -= full_rows[idx - window][1]
         if idx >= window - 1:
-            result[day] = round(running / window, 6)
+            result[row[0]] = round(running / window, 6)
     return result
 
 
-def evaluate_action(nav, ma20, ma60, prev_up, streak, shares, extra_cash, return_pct=None, locked=False):
-    """Evaluate concrete buy/sell/hold action given current real holding state."""
+def compute_volatility(full_rows):
+    """Rolling 60-day annualized volatility and regime label (inspired by WealthAgent RegimeDetector)."""
+    navs = np.array([r[2] for r in full_rows], dtype=float)
+    if len(navs) < 65:
+        return dict(annVol60=None, regime="数据不足")
+    rets = navs[1:] / navs[:-1] - 1.0
+    vols = [float(np.std(rets[i - 60:i], ddof=1) * math.sqrt(252) * 100) for i in range(60, len(rets) + 1)]
+    cur = vols[-1]
+    med = float(np.median(vols))
+    std = float(np.std(vols)) if len(vols) >= 20 else 0.0
+    if cur >= 45.0 or (std > 1e-6 and cur > med + 1.0 * std):
+        regime = "高波动"
+    elif cur <= 20.0 or (std > 1e-6 and cur < med - 0.8 * std):
+        regime = "低波动"
+    else:
+        regime = "正常波动"
+    return dict(annVol60=round(cur, 1), regime=regime)
+
+
+def evaluate_action(
+    nav,
+    ma20,
+    ma60,
+    prev_ma20,
+    ma20_streak,
+    full_streak,
+    shares,
+    extra_cash,
+    return_pct=None,
+    peak_nav=None,
+    locked=False,
+):
+    """
+    No-loss-cutting real-holding decision rules:
+    - While in loss (return_pct < 0): never issue sell/cut-loss; guard against catching falling knives
+      and detect right-side stabilization points for DCA averaging-down.
+    - Once profitable (return_pct >= 0): arm profit protection (15% trailing drawdown trim-half + 20/60 exit).
+    """
     up = ma20 > ma60
     above20 = nav > ma20
-    dev60 = (nav / ma60 - 1) * 100
     if shares > 0:
-        if not up:
-            if prev_up:
+        is_profit = return_pct is not None and return_pct >= 0
+        if not is_profit:
+            # Loss mode: never cut loss; focus on safe right-side DCA entries
+            if up and above20 and full_streak >= 5:
                 return dict(
-                    action="建议卖出",
-                    tone="sell",
-                    reason="20 日线刚下穿 60 日线，触发右侧趋势卖出",
+                    action="趋势转强 · 积极补仓",
+                    tone="add",
+                    reason="20 日线高于 60 日线且连续 5 日站稳 20 日线上方，右侧趋势确立，可把攒下的定投打入加速解套",
                 )
-            oversold = dev60 <= -10 or (return_pct is not None and return_pct <= -20)
-            if oversold:
+            if above20 and (ma20 >= prev_ma20 or ma20_streak >= 3):
                 return dict(
-                    action="严禁补仓 · 反弹减仓",
-                    tone="reduce",
-                    reason=f"趋势仍空头且已深跌超卖（低于 60 日线 {abs(dev60):.1f}%），严禁抄底补仓；等反弹靠近 20 日线或反抽无力时分批减仓",
+                    action="企稳可补仓",
+                    tone="buy",
+                    reason=f"净值已站上 20 日线且短期趋势企稳（连续站上 {ma20_streak} 日），可分批补仓拉低成本，不再盲接飞刀",
                 )
+            if above20:
+                return dict(
+                    action="企稳观察 · 暂缓补",
+                    tone="hold",
+                    reason="净值刚站上 20 日线但均线仍向下，待连续站稳 3 日或 20 日线拐平后再补仓",
+                )
+            gap_pct = (ma20 / nav - 1) * 100
             return dict(
-                action="建议卖出",
-                tone="sell",
-                reason=f"20 日线低于 60 日线（偏离 {dev60:.1f}%），趋势未修复按纪律退出",
+                action="躺平持有 · 严禁补仓",
+                tone="wait",
+                reason=f"当前亏损不割肉，但净值仍在 20 日线下方（差 +{gap_pct:.1f}% 站上），严禁半山腰抄底，随机定投先攒现金",
             )
+
+        # Profitable mode: auto-arm 15% trailing drawdown trim + 20/60 exit
+        if not up:
+            return dict(
+                action="趋势转弱 · 落袋清仓",
+                tone="sell",
+                reason="已回本转盈且 20 日线跌破 60 日线，按右侧趋势纪律落袋为安",
+            )
+        if peak_nav and peak_nav > 0:
+            dd_pct = (nav / peak_nav - 1) * 100
+            if dd_pct <= -15.0:
+                return dict(
+                    action="盈利回撤 · 止盈一半",
+                    tone="reduce",
+                    reason=f"已从盈利期高点回撤 {abs(dd_pct):.1f}%（触及 15% 保护线），先止盈一半锁住利润",
+                )
         if not above20:
             return dict(
                 action="持有观察",
                 tone="hold",
-                reason="20 日线已高于 60 日线，但净值尚未站上 20 日线，暂不加仓",
+                reason="盈利多头但净值暂回落至 20 日线下方，暂不加仓，盯紧 15% 回撤保护线与 20/60 均线",
             )
-        if extra_cash > 0:
-            if streak >= 5:
-                return dict(
-                    action="建议加仓",
-                    tone="add",
-                    reason="趋势多头且连续 5 个净值日站稳 20 日线上方，触发加仓",
-                )
+        if extra_cash > 0 and full_streak >= 5:
             return dict(
-                action="持有待加",
-                tone="hold",
-                reason=f"趋势多头且站上 20 日线，加仓条件已连续满足 {streak} / 5 天",
+                action="建议加仓",
+                tone="add",
+                reason="盈利趋势健康且连续 5 日站稳 20 日线上方，可动用预留资金加仓",
             )
         return dict(
             action="继续持有",
             tone="hold",
-            reason="20 日线高于 60 日线且净值站稳 20 日线上方，当前满仓继续持有",
+            reason="已盈利且趋势多头站稳 20 日线，坐稳拿住主升浪",
         )
+
     # Empty position
-    if not up:
+    if up and above20 and not locked:
         return dict(
-            action="观望不买",
-            tone="wait",
-            reason="20 日线未高于 60 日线，空头趋势不入场",
+            action="建议买入",
+            tone="buy",
+            reason="20 日线高于 60 日线且净值站上 20 日线，可首次建仓半数预算",
         )
     if locked:
         return dict(
@@ -141,16 +209,10 @@ def evaluate_action(nav, ma20, ma60, prev_up, streak, shares, extra_cash, return
             tone="wait",
             reason="刚完成赎回，处于等待期内暂不建仓",
         )
-    if not above20:
-        return dict(
-            action="观望不买",
-            tone="wait",
-            reason="20 日线已高于 60 日线，等待净值站上 20 日线后首次建仓",
-        )
     return dict(
-        action="建议买入",
-        tone="buy",
-        reason="20 日线高于 60 日线且净值站上 20 日线，可首次建仓半数预算",
+        action="观望不买",
+        tone="wait",
+        reason="尚未同时满足 20 日线高于 60 日线且净值站上 20 日线，继续观望",
     )
 
 
@@ -170,10 +232,9 @@ class PublicFund(xa.fundinfo):
     """Supply the NAV series directly to xalpha without a second network request."""
     def __init__(self, code, rows):
         self.code, self.name = code, FUNDS[code]
-        self.price = pd.DataFrame(rows, columns=["date", "netvalue"])
+        self.price = pd.DataFrame([(r[0], r[1], r[2]) for r in rows], columns=["date", "netvalue", "totvalue"])
         self.price.date = pd.to_datetime(self.price.date)
         self.price["comment"] = 0
-        self.price["totvalue"] = self.price.netvalue
         self.round_label = self.rate = self.dividend_label = self.value_label = 0
         self.specialdate, self.zhesuandate, self.fenhongdate = [], [], []
         self.ma(20)
@@ -210,7 +271,6 @@ class Scenario(BTE):
         self.orders, self.curve = [], []
 
     def target(self, i):
-        # i is the execution day. Only data through i-1 may produce an order.
         if self.mode == "hold":
             return 2
         if not self.up[i - 1] or i < self.unlock:
@@ -253,7 +313,7 @@ class Scenario(BTE):
 def resolve_holding(code, full_rows, holdings_cfg):
     entry = holdings_cfg.get("funds", {}).get(code)
     as_of = holdings_cfg.get("asOf")
-    latest_day, latest_nav = full_rows[-1]
+    latest_day, latest_nav, _ = full_rows[-1]
     if not entry or entry.get("amount", 0) <= 0:
         return dict(
             asOf=as_of or latest_day,
@@ -262,9 +322,11 @@ def resolve_holding(code, full_rows, holdings_cfg):
             amount=0.0,
             profit=0.0,
             returnPct=None,
+            breakevenPct=0.0,
+            peakNav=latest_nav,
             extraCash=round(float(entry.get("extraCash", 0)), 2) if entry else 0.0,
         )
-    nav_by_day = {d: v for d, v in full_rows}
+    nav_by_day = {r[0]: r[1] for r in full_rows}
     ref_nav = nav_by_day.get(as_of) or latest_nav
     base_amount = float(entry["amount"])
     base_ret = float(entry["returnPct"])
@@ -273,6 +335,9 @@ def resolve_holding(code, full_rows, holdings_cfg):
     amount = round(shares * latest_nav, 2)
     profit = round(amount - cost, 2)
     return_pct = round((amount / cost - 1) * 100, 2) if cost > 0 else None
+    breakeven_pct = round((cost / amount - 1) * 100, 2) if amount > 0 and cost > amount else 0.0
+    since_navs = [r[1] for r in full_rows if not as_of or r[0] >= as_of]
+    peak_nav = max(since_navs) if since_navs else latest_nav
     return dict(
         asOf=as_of or latest_day,
         shares=shares,
@@ -280,6 +345,8 @@ def resolve_holding(code, full_rows, holdings_cfg):
         amount=amount,
         profit=profit,
         returnPct=return_pct,
+        breakevenPct=breakeven_pct,
+        peakNav=round(peak_nav, 6),
         extraCash=round(float(entry.get("extraCash", 0)), 2),
     )
 
@@ -307,20 +374,28 @@ def analyze(code, rows, full_rows, holdings_cfg):
     holding = resolve_holding(code, full_rows, holdings_cfg)
     latest_row = series[-1]
     prev_row = series[-2]
-    streak = 0
+    ma20_streak = 0
+    for r in reversed(series[-5:]):
+        if not (r[1] > r[2]):
+            break
+        ma20_streak += 1
+    full_streak = 0
     for r in reversed(series[-5:]):
         if not (r[1] > r[2] > r[3]):
             break
-        streak += 1
+        full_streak += 1
+
     advice = evaluate_action(
         nav=latest_row[1],
         ma20=latest_row[2],
         ma60=latest_row[3],
-        prev_up=prev_row[2] > prev_row[3],
-        streak=streak,
+        prev_ma20=prev_row[2],
+        ma20_streak=ma20_streak,
+        full_streak=full_streak,
         shares=holding["shares"],
         extra_cash=holding["extraCash"],
         return_pct=holding["returnPct"],
+        peak_nav=holding["peakNav"],
         locked=len(rows) < strategy.unlock,
     )
     ma100 = latest_row[4]
@@ -347,6 +422,7 @@ def analyze(code, rows, full_rows, holdings_cfg):
         advice=advice,
         triggers=compute_triggers(series),
         longMA=long_ma,
+        volatility=compute_volatility(full_rows),
     )
 
 
@@ -365,12 +441,13 @@ if __name__ == "__main__":
     dest = ROOT / "frontend/public/report.json"
     dest.parent.mkdir(exist_ok=True)
     dest.write_text(json.dumps(report, ensure_ascii=False, allow_nan=False, separators=(",", ":")), encoding="utf8")
-    summary = ["## FundQuant · 持仓决策与分批趋势", "", "|基金|净值日|现值(元)|持有收益|今日操作建议|", "|---|---|---|---|---|"]
+    summary = ["## FundQuant · 无割肉解套与盈利保护决策", "", "|基金|净值日|现值(元)|持有收益|距回本需涨|今日操作建议|", "|---|---|---|---|---|---|"]
     for f in funds:
         h = f["holding"]
         ret = f'{h["returnPct"]:+.2f}%' if h["returnPct"] is not None else "空仓"
+        be = f'+{h["breakevenPct"]:.1f}%' if h["breakevenPct"] > 0 else "已回本"
         state = f["advice"]["action"] if f["forDay"] >= NOW.date().isoformat() else f'{f["advice"]["action"]}（已过15:00）'
-        summary.append(f'|{f["name"]}|{f["latest"]}|{h["amount"]:.2f}|{ret}|{state}|')
+        summary.append(f'|{f["name"]}|{f["latest"]}|{h["amount"]:.2f}|{ret}|{be}|{state}|')
     print("\n".join(summary))
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf8") as log:

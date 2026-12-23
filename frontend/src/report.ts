@@ -16,7 +16,14 @@ export interface HoldingData {
   amount: number
   profit: number
   returnPct: number | null
+  breakevenPct: number
+  peakNav: number
   extraCash: number
+}
+
+export interface VolatilityInfo {
+  annVol60: number | null
+  regime: string
 }
 
 export interface ActionAdvice {
@@ -53,6 +60,7 @@ export interface Fund {
   advice: ActionAdvice
   triggers: Triggers
   longMA: LongMA
+  volatility?: VolatilityInfo
 }
 
 export interface Snapshot {
@@ -68,6 +76,9 @@ export interface Snapshot {
   recentMAE?: number
   valDays?: number
   weighted?: boolean
+  method?: string
+  styleDrift?: boolean
+  driftNote?: string
   band?: number
   estMove?: number | null
   asOf?: string

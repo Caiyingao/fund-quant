@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, shallowRef } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import {
   ArrowUpRight,
   Download,
@@ -10,6 +10,8 @@ import {
   Eye,
   Compass,
   Gauge,
+  Calculator,
+  AlertTriangle,
 } from '@lucide/vue'
 import { labels, modes, colors, price, pct, money, signedMoney, type Mode } from './report'
 import type { DecisionRow, Market } from './conditions'
@@ -30,7 +32,20 @@ const compare = shallowRef(false)
 const period = shallowRef(120)
 const mode = shallowRef<Mode>('step')
 const showLongMA = shallowRef(true)
+const simAddAmount = ref('2000')
 const orders = computed(() => fund.value.runs[mode.value].orders.slice().reverse())
+
+const simAddResult = computed(() => {
+  const add = Math.max(0, Number(simAddAmount.value) || 0)
+  const h = props.row.holding
+  if (!add || h.shares <= 0 || h.amount <= 0) return null
+  const newAmount = h.amount + add
+  const newCost = h.cost + add
+  const newRet = (newAmount / newCost - 1) * 100
+  const newBreakeven = newCost > newAmount ? (newCost / newAmount - 1) * 100 : 0
+  const savedGain = Math.max(0, h.breakevenPct - newBreakeven)
+  return { add, newAmount, newCost, newRet, newBreakeven, savedGain }
+})
 
 const chartKeys = computed(() => {
   if (compare.value) return modes.map((k, i) => ({ label: labels[k], color: colors[i] }))
@@ -66,11 +81,16 @@ function download() {
         <small>{{ fund.code }} · {{ fund.latest }} 确认净值 · 适用交易日 {{ fund.forDay }}</small>
         <a class="return" href="#home"><ArrowUp :size="14" />返回列表</a>
       </div>
-      <h2>
-        <a :href="'https://fund.eastmoney.com/' + fund.code + '.html'" target="_blank" rel="noopener">
-          {{ fund.name }} <ArrowUpRight :size="17" />
-        </a>
-      </h2>
+      <div class="title-bar">
+        <h2>
+          <a :href="'https://fund.eastmoney.com/' + fund.code + '.html'" target="_blank" rel="noopener">
+            {{ fund.name }} <ArrowUpRight :size="17" />
+          </a>
+        </h2>
+        <span v-if="fund.volatility?.annVol60" class="vol-pill" :class="{ high: fund.volatility.regime === '高波动' }">
+          {{ fund.volatility.regime }} · 年化 {{ fund.volatility.annVol60 }}%
+        </span>
+      </div>
 
       <!-- Hero Decision Banner -->
       <section class="decision-card" :class="'card-' + row.tone">
@@ -92,23 +112,26 @@ function download() {
         <div class="decision-main">
           <strong class="decision-title">{{ row.action }}</strong>
           <span v-if="row.estMove !== null" class="live-move" :class="row.estMove >= 0 ? 'up' : 'down'">
-            ETF 代理估算 {{ pct(row.estMove) }}
+            重仓+ETF 估算 {{ pct(row.estMove) }}
             <small v-if="snapshot?.band">（±{{ snapshot.band.toFixed(2) }}%）</small>
           </span>
         </div>
 
         <p class="decision-reason">{{ row.reason }}</p>
+        <p v-if="snapshot?.styleDrift && snapshot.driftNote" class="drift-warn">
+          <AlertTriangle :size="14" />{{ snapshot.driftNote }}
+        </p>
         <p v-if="!row.isLiveDecision && market.current && snapshot" class="decision-sub">
-          盘中估算当前暂停：{{ snapshot.reason }}（下方临界线可直接对照实时行情判断）。
+          盘中估算当前暂停：{{ snapshot.reason }}（下方企稳临界线可直接对照实时行情判断）。
         </p>
       </section>
 
       <!-- Real Holding Strip -->
       <section class="holding-box">
         <div class="holding-head">
-          <span>我的真实持仓 · {{ row.holdingLabel }}</span>
+          <span>{{ row.holdingLabel }}</span>
           <button class="inline-edit" @click="$emit('edit')">
-            <SlidersHorizontal :size="13" />调整金额/预算
+            <SlidersHorizontal :size="13" />记定投 / 改持仓
           </button>
         </div>
         <div v-if="row.holding.shares > 0" class="holding-grid">
@@ -128,15 +151,38 @@ function download() {
             </b>
           </div>
           <div>
-            <span>预留加仓金</span>
-            <b>{{ row.holding.extraCash > 0 ? money(row.holding.extraCash) : '无（满仓）' }}</b>
+            <span>{{ row.isLossMode ? '距回本还需涨' : '盈利回撤保护' }}</span>
+            <b v-if="row.isLossMode" class="be-num">+{{ row.holding.breakevenPct.toFixed(1) }}%</b>
+            <b v-else class="up">已开启(-15%)</b>
           </div>
         </div>
         <p v-else class="empty-note">
           当前设置为空仓{{ row.holding.extraCash > 0 ? `，预留建仓资金 ${money(row.holding.extraCash)}` : '' }}。趋势转强站上 20 日线时将提示建仓。
         </p>
         <p class="fee-note">
-          基准份额约 {{ row.holding.shares.toFixed(2) }} 份（以 {{ row.holding.asOf }} 净值锚定自动随净值更新）；卖出前请在支付宝核对各笔持有天数（未满 7 天 1.5%，财通/南方/广发 7–30 天 0.5%）。
+          基准份额约 {{ row.holding.shares.toFixed(2) }} 份（以 {{ row.holding.asOf }} 净值锚定随每日净值更新）；涉及卖出时请核对支付宝持有天数（未满 7 天 1.5%，财通/南方/广发 7–30 天 0.5%）。
+        </p>
+      </section>
+
+      <!-- DCA Cost-Down Simulator (shown while in loss) -->
+      <section v-if="row.isLossMode" class="sim-box">
+        <div class="sim-head">
+          <span><Calculator :size="15" />随机补仓降本测算（看看补多少钱能少涨多少回本）</span>
+          <div class="sim-presets">
+            <button v-for="amt in ['500', '1000', '2000', '5000']" :key="amt" :class="{ active: simAddAmount === amt }" @click="simAddAmount = amt">
+              ¥{{ amt }}
+            </button>
+            <input v-model="simAddAmount" type="number" step="100" min="0" inputmode="decimal" aria-label="计划补仓金额" />
+          </div>
+        </div>
+        <p v-if="simAddResult" class="sim-result">
+          若补仓 <b>{{ money(simAddResult.add) }}</b>：收益率从 <b>{{ pct(row.holding.returnPct!, 1) }}</b> 摊薄至
+          <b>{{ pct(simAddResult.newRet, 1) }}</b>，回本所需涨幅从
+          <b>+{{ row.holding.breakevenPct.toFixed(1) }}%</b> 降至
+          <b class="down">+{{ simAddResult.newBreakeven.toFixed(1) }}%</b>（少涨 <b>{{ simAddResult.savedGain.toFixed(1) }}</b> 个百分点）。
+          <span class="sim-guard">
+            {{ row.tone === 'buy' || row.tone === 'add' ? '✓ 当前已满足企稳补仓条件，可按计划执行。' : '⚠ 当前仍在 20 日线下方，建议先把这笔钱攒着，等站上 20 日线企稳再打入。' }}
+          </span>
         </p>
       </section>
 
@@ -150,11 +196,11 @@ function download() {
       <!-- Today Trigger Thresholds & Long-MA Reference -->
       <div class="cards-two">
         <div class="info-card">
-          <div class="info-head"><Compass :size="15" />今日触发临界线（14:45–15:00 对照）</div>
+          <div class="info-head"><Compass :size="15" />今日企稳 / 转强临界线（14:45 对照）</div>
           <ul>
-            <li><b>站上 / 跌破 20 日线：</b>{{ row.ma20Hint }}</li>
-            <li><b>20 / 60 均线翻多 / 翻空：</b>{{ row.crossHint }}</li>
-            <li><b>加仓连续进度：</b>{{ row.streak }} / 5 个净值日（需连续满足 净值 &gt; MA20 &gt; MA60）</li>
+            <li><b>企稳门槛（20 日线）：</b>{{ row.ma20Hint }}</li>
+            <li><b>中线趋势（20/60 线）：</b>{{ row.crossHint }}</li>
+            <li><b>站上 20 日线进度：</b>已连续 {{ row.ma20Streak }} / 3 日（满 3 日或均线走平触发企稳可补）</li>
           </ul>
         </div>
 
@@ -181,14 +227,12 @@ function download() {
         </div>
       </div>
 
-      <!-- ETF Proxy Diagnostics -->
+      <!-- Hybrid Proxy Diagnostics -->
       <details v-if="snapshot" class="metrics">
         <summary>
-          ETF 盘中估算精度 · 拟合质量「{{ snapshot.quality }}」· 40 日 MAE {{ snapshot.closeMAE?.toFixed(3) ?? '—' }}% · 误差带 ±{{ snapshot.band?.toFixed(2) ?? '—' }}%
+          盘中估算精度 · 拟合质量「{{ snapshot.quality }}」· 40 日 MAE {{ snapshot.closeMAE?.toFixed(3) ?? '—' }}% · 误差带 ±{{ snapshot.band?.toFixed(2) ?? '—' }}%
         </summary>
-        <p>
-          回归方式：{{ snapshot.weighted ? '7 只科技宽基 ETF 指数衰减加权岭回归（半衰期 25 天，主动基金）' : '单跟踪 ETF 岭回归（指数基金）' }}。
-        </p>
+        <p>估算模型：<b>{{ snapshot.method ?? (snapshot.weighted ? '7 只 ETF 指数衰减加权' : '单跟踪 ETF 岭回归') }}</b>。</p>
         <p>
           近 {{ snapshot.valDays ?? 40 }} 日收盘平均绝对误差 {{ snapshot.closeMAE?.toFixed(3) ?? '—' }} 个百分点，近 20 日误差 {{ snapshot.recentMAE?.toFixed(3) ?? '—' }} 个百分点，P90 扰动带 ±{{ snapshot.band?.toFixed(3) ?? '—' }} 个百分点。
         </p>
@@ -226,7 +270,7 @@ function download() {
       </div>
       <FundChart :fund="fund" :compare="compare" :period="period" :show-long-m-a="showLongMA" />
       <div class="caption">
-        {{ compare ? '策略曲线以 1 万元独立模拟为基准，与上方你的真实持仓金额分开计算。' : '实线为净值与 MA20，虚线为 MA60，点线为 MA100 / MA250 长期位置参考。' }}
+        {{ compare ? '策略曲线以 1 万元独立模拟为基准，与上方你的真实持仓分开计算。' : '实线为净值与 MA20，虚线为 MA60，点线为 MA100 / MA250 长期位置参考。' }}
       </div>
     </section>
 

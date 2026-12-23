@@ -1,4 +1,4 @@
-"""Point-in-time ETF proxy model with 40-day rolling validation and decay-weighted ridge for active funds."""
+"""Point-in-time hybrid valuation: Top-10 disclosed holdings (A+HK) + ETF decay-weighted ridge with style-drift guard."""
 import json
 import math
 import os
@@ -18,64 +18,168 @@ PUBLIC = ROOT / "frontend/public"
 BASKET = ("sh515880", "sh588200", "sz159995", "sh515260", "sz159915", "sh510300", "sh512100")
 FACTORS = {"020900": ("sh515880",), "017470": ("sh588200",)}
 HEADERS = {"User-Agent": "Mozilla/5.0"}
+EM_HEADERS = {"User-Agent": "Mozilla/5.0", "Referer": "https://fundf10.eastmoney.com/"}
 TRAIN_WINDOW = 60
 VAL_WINDOW = 40
 ACTIVE_HALFLIFE = 25
 
 
-def history(symbol):
-    url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
-    try:
-        r = requests.get(url, params={"param": f"{symbol},day,,,160,qfq"}, headers=HEADERS, timeout=10)
-        r.raise_for_status()
-        data = r.json()["data"][symbol]
-        bars = data.get("qfqday") or data["day"]
-        prices = {row[0]: float(row[2]) for row in bars}
-        if len(prices) != len(bars) or any(not math.isfinite(v) or v <= 0 for v in prices.values()):
-            raise ValueError("日线价格无效")
-        return prices
-    except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as err:
-        print(symbol, "日线不可用", type(err).__name__)
-        return {}
+def to_tencent_symbol(code):
+    if len(code) == 5:
+        return "hk" + code
+    if code.startswith(("6", "9")):
+        return "sh" + code
+    if code.startswith(("0", "3")):
+        return "sz" + code
+    return "bj" + code
 
 
-def quotes():
+def fetch_top10_holdings(fund_code):
+    """Fetch latest disclosed top-10 stock codes and % weights from Eastmoney F10."""
+    if fund_code in FACTORS:
+        return []
+    url = f"https://fundf10.eastmoney.com/FundArchivesDatas.aspx?type=jjcc&code={fund_code}&topline=10"
     try:
-        r = requests.get("https://qt.gtimg.cn/q=" + ",".join(BASKET), timeout=8, headers=HEADERS)
+        r = requests.get(url, headers=EM_HEADERS, timeout=10)
         r.raise_for_status()
+        m_table = re.search(r"<tbody[^>]*>(.*?)</tbody>", r.text, re.S | re.I)
+        if not m_table:
+            return []
+        result = []
+        for row in re.findall(r"<tr[^>]*>(.*?)</tr>", m_table.group(1), re.S | re.I):
+            tds = [re.sub(r"<[^>]+>", "", td).strip() for td in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S | re.I)]
+            stk = next((x for x in tds if re.fullmatch(r"\d{5,6}", x)), None)
+            pct_str = next((x for x in tds if x.endswith("%")), None)
+            if stk and pct_str:
+                try:
+                    w = float(pct_str.rstrip("%"))
+                    if w > 0:
+                        result.append((to_tencent_symbol(stk), w))
+                except ValueError:
+                    continue
+        return result[:10]
     except requests.RequestException as err:
-        print("行情不可用", type(err).__name__)
-        return {}
-    result = {}
-    for symbol, raw in re.findall(r'v_([a-z]{2}\d{6})="([^"]+)"', r.content.decode("gb18030", "replace")):
-        fields = raw.split("~")
+        print(fund_code, "季报重仓拉取失败", type(err).__name__)
+        return []
+
+
+def to_eastmoney_secid(symbol):
+    if symbol.startswith("hk"):
+        return "116." + symbol[2:]
+    if symbol.startswith("sh"):
+        return "1." + symbol[2:]
+    return "0." + symbol[2:]
+
+
+def _history_eastmoney(symbol, client):
+    r = client.get(
+        "https://push2his.eastmoney.com/api/qt/stock/kline/get",
+        params={
+            "secid": to_eastmoney_secid(symbol),
+            "fields1": "f1,f2,f3",
+            "fields2": "f51,f53",
+            "klt": 101,
+            "fqt": 1,
+            "lmt": 160,
+            "end": "20500101",
+        },
+        headers=HEADERS,
+        timeout=10,
+    )
+    r.raise_for_status()
+    klines = (r.json().get("data") or {}).get("klines") or []
+    prices = {}
+    for line in klines:
+        parts = line.split(",")
+        if len(parts) >= 2:
+            v = float(parts[1])
+            if math.isfinite(v) and v > 0:
+                prices[parts[0]] = v
+    if not prices:
+        raise ValueError("东财日线为空")
+    return prices
+
+
+def _parse_qq_bars(symbol, payload):
+    data = payload.get("data", {}).get(symbol, {})
+    bars = data.get("qfqday") or data.get("day") or []
+    prices = {row[0]: float(row[2]) for row in bars if len(row) >= 3 and float(row[2]) > 0}
+    if not prices or any(not math.isfinite(v) or v <= 0 for v in prices.values()):
+        raise ValueError("腾讯日线无效")
+    return prices
+
+
+def _history_qq_proxy(symbol, client):
+    r = client.get(
+        "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get",
+        params={"param": f"{symbol},day,,,160,qfq"},
+        headers=HEADERS,
+        timeout=10,
+    )
+    r.raise_for_status()
+    return _parse_qq_bars(symbol, r.json())
+
+
+def _history_tencent(symbol, client):
+    r = client.get(
+        "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get",
+        params={"param": f"{symbol},day,,,160,qfq"},
+        headers=HEADERS,
+        timeout=10,
+    )
+    r.raise_for_status()
+    return _parse_qq_bars(symbol, r.json())
+
+
+def history(symbol, session=None):
+    client = session or requests
+    last_err = None
+    for fetcher in (_history_qq_proxy, _history_tencent, _history_eastmoney):
         try:
-            last, prev = float(fields[3]), float(fields[4])
-            stamp = datetime.strptime(fields[30], "%Y%m%d%H%M%S").replace(tzinfo=TZ)
-            if symbol[2:] == fields[2] and 0 < prev and 0.79 <= last / prev <= 1.21:
-                result[symbol] = (stamp, (last / prev - 1) * 100, prev)
-        except (ValueError, IndexError):
+            return fetcher(symbol, client)
+        except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as err:
+            last_err = err
+    print(symbol, "三源日线不可用", type(last_err).__name__)
+    return {}
+
+
+def parse_stamp(raw_stamp):
+    text = raw_stamp.strip()
+    for fmt in ("%Y%m%d%H%M%S", "%Y/%m/%d %H:%M:%S"):
+        try:
+            return datetime.strptime(text, fmt).replace(tzinfo=TZ)
+        except ValueError:
             continue
+    raise ValueError(f"无法解析时间戳: {raw_stamp}")
+
+
+def quotes(symbols):
+    unique = sorted(set(symbols))
+    result = {}
+    # Query in batches of 30 symbols
+    for start in range(0, len(unique), 30):
+        batch = unique[start:start + 30]
+        try:
+            r = requests.get("https://qt.gtimg.cn/q=" + ",".join(batch), timeout=8, headers=HEADERS)
+            r.raise_for_status()
+        except requests.RequestException as err:
+            print("行情不可用", type(err).__name__)
+            continue
+        for symbol, raw in re.findall(r'v_([a-z]{2}\d{5,6})="([^"]+)"', r.content.decode("gb18030", "replace")):
+            fields = raw.split("~")
+            try:
+                last_p, prev_p = float(fields[3]), float(fields[4])
+                stamp = parse_stamp(fields[30])
+                is_hk = symbol.startswith("hk")
+                lo, hi = (0.4, 2.0) if is_hk else (0.79, 1.21)
+                if symbol[2:] == fields[2] and 0 < prev_p and lo <= last_p / prev_p <= hi:
+                    result[symbol] = (stamp, (last_p / prev_p - 1) * 100, prev_p)
+            except (ValueError, IndexError):
+                continue
     return result
 
 
-def fit(fund, prices):
-    # Each of 40 out-of-sample close-to-close predictions uses the preceding 60 days.
-    symbols = FACTORS.get(fund["code"], BASKET)
-    need = TRAIN_WINDOW + VAL_WINDOW + 1
-    rows = fund["series"][-need:]
-    if len(rows) < need:
-        return None
-    try:
-        values = np.array([[nav, *(prices[s][day] for s in symbols)] for day, nav, *_ in rows])
-    except KeyError:
-        return None
-    returns = (values[1:] / values[:-1] - 1) * 100
-    if not np.isfinite(returns).all() or np.abs(returns).max() > 21:
-        return None
-    y, x = returns[:, 0], returns[:, 1:]
-    is_active = len(symbols) > 1
-    lam = 10.0 if is_active else 5.0
+def _eval_ridge(y, x, is_active, lam):
     if is_active:
         idx = np.arange(TRAIN_WINDOW)
         weights = 0.5 ** ((TRAIN_WINDOW - 1 - idx) / ACTIVE_HALFLIFE)
@@ -83,60 +187,153 @@ def fit(fund, prices):
     else:
         weights = np.ones(TRAIN_WINDOW)
     root_w = np.sqrt(weights)
-
     errors = []
     total = TRAIN_WINDOW + VAL_WINDOW
+    beta = None
     for i in range(TRAIN_WINDOW, total + 1):
         bx = x[i - TRAIN_WINDOW:i] * root_w[:, None]
         by = y[i - TRAIN_WINDOW:i] * root_w
-        beta = np.linalg.solve(bx.T @ bx + lam * np.eye(len(symbols)), bx.T @ by)
+        beta = np.linalg.solve(bx.T @ bx + lam * np.eye(x.shape[1]), bx.T @ by)
         if i < total:
             errors.append(abs(float(x[i] @ beta - y[i])))
-    mae = float(np.mean(errors))
-    recent_mae = float(np.mean(errors[-20:]))
+    return beta, errors
+
+
+def fit(fund, prices, top10):
+    """Fit single-ETF (index funds) or hybrid Top-10 + ETF model (active funds) with auto-fallback & drift check."""
+    symbols = FACTORS.get(fund["code"], BASKET)
+    need = TRAIN_WINDOW + VAL_WINDOW + 1
+    rows = fund["series"][-need:]
+    if len(rows) < need:
+        return None
+    try:
+        etf_vals = np.array([[nav, *(prices[s][day] for s in symbols)] for day, nav, *_ in rows])
+    except KeyError:
+        return None
+    etf_rets_full = (etf_vals[1:] / etf_vals[:-1] - 1) * 100
+    if not np.isfinite(etf_rets_full).all() or np.abs(etf_rets_full).max() > 21:
+        return None
+    y = etf_rets_full[:, 0]
+    x_etf = etf_rets_full[:, 1:]
+    is_active = len(symbols) > 1
+    lam = 10.0 if is_active else 5.0
+
+    # Always compute pure ETF baseline first
+    beta_etf, errs_etf = _eval_ridge(y, x_etf, is_active, lam)
+    mae_etf = float(np.mean(errs_etf))
+
+    use_hybrid = False
+    valid_top10 = [(sym, w) for sym, w in top10 if len(prices.get(sym, {})) >= 80]
+    chosen_beta, chosen_errors = beta_etf, errs_etf
+    top10_weight_sum = round(sum(w for _, w in valid_top10), 1)
+    style_drift = False
+    drift_note = ""
+
+    if is_active and valid_top10 and top10_weight_sum >= 25.0:
+        top10_rets = []
+        ok = True
+        for k in range(1, len(rows)):
+            d_prev, d_cur = rows[k - 1][0], rows[k][0]
+            w_sum, r_sum = 0.0, 0.0
+            for sym, w in valid_top10:
+                pmap = prices[sym]
+                if d_prev in pmap and d_cur in pmap:
+                    r_sum += w * ((pmap[d_cur] / pmap[d_prev] - 1) * 100)
+                    w_sum += w
+            if w_sum < top10_weight_sum * 0.45:
+                ok = False
+                break
+            top10_rets.append(r_sum / w_sum)
+        if ok and len(top10_rets) == len(y):
+            x_top = np.array(top10_rets, dtype=float)[:, None]
+            if np.isfinite(x_top).all():
+                x_hyb = np.hstack([x_top, x_etf])
+                beta_hyb, errs_hyb = _eval_ridge(y, x_hyb, True, 10.0)
+                mae_hyb = float(np.mean(errs_hyb))
+                # Only adopt hybrid when it actually beats pure-ETF 40-day MAE
+                if mae_hyb < mae_etf:
+                    use_hybrid = True
+                    chosen_beta, chosen_errors = beta_hyb, errs_hyb
+                    # Style drift detection: compare recent 15d vs prior 25d error
+                    err_recent15 = float(np.mean(errs_hyb[-15:]))
+                    err_prior25 = float(np.mean(errs_hyb[:25]))
+                    if err_recent15 > max(0.85, err_prior25 * 1.65):
+                        style_drift = True
+                        drift_note = f"近 15 日重仓拟合误差放大（{err_recent15:.2f}% vs 前期 {err_prior25:.2f}%），疑似季中调仓"
+                else:
+                    style_drift = True
+                    drift_note = "季报重仓拟合不如 ETF 篮子，已自动降级为纯 ETF 回归（疑似已大幅换仓）"
+
+    mae = float(np.mean(chosen_errors))
+    recent_mae = float(np.mean(chosen_errors[-20:]))
     baseline = float(np.mean(np.abs(y[-VAL_WINDOW:])))
-    band = max(0.3, float(np.quantile(errors, 0.9)))
+    band = max(0.3, float(np.quantile(chosen_errors, 0.9)))
     quality = "低" if mae > 1.5 or recent_mae > 1.65 or mae >= 0.8 * baseline else "中"
-    if not is_active and mae <= 0.5 and recent_mae <= 0.6 and quality != "低":
+    if mae <= 0.5 and recent_mae <= 0.6 and quality != "低":
         quality = "较高"
-    return symbols, beta, dict(
-        closeMAE=round(mae, 3),
-        recentMAE=round(recent_mae, 3),
-        valDays=VAL_WINDOW,
-        weighted=is_active,
-        quality=quality,
-        band=round(band, 3),
+    method = (
+        f"前十大重仓({top10_weight_sum:.0f}%) + 7只ETF 融合加权"
+        if use_hybrid
+        else ("7只ETF 指数衰减加权" if is_active else "单跟踪ETF 岭回归")
+    )
+    return dict(
+        symbols=symbols,
+        top10=valid_top10 if use_hybrid else [],
+        top10WeightSum=top10_weight_sum,
+        useHybrid=use_hybrid,
+        beta=chosen_beta,
+        diagnostics=dict(
+            closeMAE=round(mae, 3),
+            recentMAE=round(recent_mae, 3),
+            valDays=VAL_WINDOW,
+            weighted=is_active,
+            method=method,
+            styleDrift=style_drift,
+            driftNote=drift_note,
+            quality=quality,
+            band=round(band, 3),
+        ),
     )
 
 
 def decide_holding(fund, move):
-    """Evaluate real-holding buy/sell/hold action under today's tentative move."""
+    """Evaluate no-loss-cutting / profit-protected holding action under today's tentative move."""
     series = fund["series"]
     nav = series[-1][1] * (1 + move / 100)
     fast = (sum(r[1] for r in series[-19:]) + nav) / 20
     slow = (sum(r[1] for r in series[-59:]) + nav) / 60
-    prev_up = series[-1][2] > series[-1][3]
-    streak = 0
+    prev_ma20 = series[-1][2]
+    ma20_streak = 0
+    if nav > fast:
+        ma20_streak = 1
+        for r in reversed(series[-4:]):
+            if not (r[1] > r[2]):
+                break
+            ma20_streak += 1
+    full_streak = 0
     if nav > fast > slow:
-        streak = 1
+        full_streak = 1
         for r in reversed(series[-4:]):
             if not (r[1] > r[2] > r[3]):
                 break
-            streak += 1
+            full_streak += 1
     holding = fund.get("holding") or {}
     shares = float(holding.get("shares", 0))
     cost = float(holding.get("cost", 0))
     extra_cash = float(holding.get("extraCash", 0))
+    peak_nav = max(float(holding.get("peakNav") or nav), nav)
     est_return = ((shares * nav / cost - 1) * 100) if shares > 0 and cost > 0 else holding.get("returnPct")
     result = evaluate_action(
         nav=nav,
         ma20=fast,
         ma60=slow,
-        prev_up=prev_up,
-        streak=streak,
+        prev_ma20=prev_ma20,
+        ma20_streak=ma20_streak,
+        full_streak=full_streak,
         shares=shares,
         extra_cash=extra_cash,
         return_pct=est_return,
+        peak_nav=peak_nav,
         locked=bool(fund.get("locked", False)),
     )
     return result["action"], result["tone"], result["reason"]
@@ -157,7 +354,9 @@ def assess(fund, model, prices, ticks, now, session):
     )
     if model is None:
         return item, None
-    symbols, beta, diagnostics = model
+    symbols = model["symbols"]
+    beta = model["beta"]
+    diagnostics = model["diagnostics"]
     item.update(diagnostics)
     if session not in ("盘中", "尾盘"):
         item["reason"] = session
@@ -166,17 +365,43 @@ def assess(fund, model, prices, ticks, now, session):
         item["reason"] = "上一交易日净值未确认"
         return item, None
     if any(s not in ticks for s in symbols):
-        item["reason"] = "行情不完整"
+        item["reason"] = "ETF 行情不完整"
         return item, None
-    oldest = min(ticks[s][0] for s in symbols)
-    item["asOf"] = oldest.isoformat(timespec="seconds")
+    etf_oldest = min(ticks[s][0] for s in symbols)
+    item["asOf"] = etf_oldest.isoformat(timespec="seconds")
     if any(not 0 <= (now - ticks[s][0]).total_seconds() <= 180 for s in symbols):
         item["reason"] = "行情时间异常或滞后超过 3 分钟"
         return item, None
     if any(abs(prices[s][fund["latest"]] / ticks[s][2] - 1) > 0.005 for s in symbols):
         item["reason"] = "行情昨收与日线不一致"
         return item, None
-    move = float(beta @ [ticks[s][1] for s in symbols])
+
+    etf_moves = [ticks[s][1] for s in symbols]
+    if model["useHybrid"]:
+        # Compute weighted live return across fresh top-10 stock quotes (tolerates HK market holidays)
+        w_sum, r_sum = 0.0, 0.0
+        fresh_stamps = [etf_oldest]
+        for sym, w in model["top10"]:
+            tk = ticks.get(sym)
+            if not tk:
+                continue
+            age = (now - tk[0]).total_seconds()
+            # HK stocks can lag slightly on midday break; require same day and <= 180s during active trade
+            if tk[0].date() == now.date() and 0 <= age <= 180:
+                r_sum += w * tk[1]
+                w_sum += w
+                fresh_stamps.append(tk[0])
+        if w_sum < model["top10WeightSum"] * 0.45:
+            item["reason"] = "重仓股实时行情覆盖不足"
+            return item, None
+        oldest = min(fresh_stamps)
+        item["asOf"] = oldest.isoformat(timespec="seconds")
+        features = [r_sum / w_sum, *etf_moves]
+    else:
+        oldest = etf_oldest
+        features = etf_moves
+
+    move = float(beta @ features)
     if not math.isfinite(move) or abs(move) > 20:
         item["reason"] = "估算异常"
         return item, None
@@ -199,7 +424,6 @@ def assess(fund, model, prices, ticks, now, session):
 def review(fund, records):
     navs = fund["series"]
     returns = {b[0]: (b[1] / a[1] - 1) * 100 for a, b in zip(navs, navs[1:])}
-    # Reconcile on any later run, including the next morning if NAV publication was late.
     errors = [{"day": d, "error": round(abs(records[d] - returns[d]), 3)}
               for d in sorted(records) if d in returns][-20:]
     return {
@@ -229,15 +453,24 @@ def publish():
         raise ValueError("基金列表不匹配")
     state = Path(os.environ["RUNNER_TEMP"]) / "fund-quant-tail.json" if os.getenv("GITHUB_ACTIONS") else None
     ledger = json.loads(state.read_text()) if state and state.exists() else {}
-    with ThreadPoolExecutor(max_workers=5) as pool:
-        prices = dict(zip(BASKET, pool.map(history, BASKET)))
-    models = {f["code"]: fit(f, prices) for f in funds}
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        top10_map = dict(zip([f["code"] for f in funds], pool.map(fetch_top10_holdings, [f["code"] for f in funds])))
+    stock_symbols = sorted({sym for lst in top10_map.values() for sym, _ in lst} - set(BASKET))
+    all_symbols = list(BASKET) + stock_symbols
+    prices = {}
+    with requests.Session() as http:
+        for sym in all_symbols:
+            prices[sym] = history(sym, http)
+            time.sleep(0.06)
+
+    models = {f["code"]: fit(f, prices, top10_map[f["code"]]) for f in funds}
     now = datetime.now(TZ)
     if os.getenv("SCHEDULE") == "20 6 * * 1-5" and now.date().isoformat() in opendate:
         delay = (now.replace(hour=14, minute=45, second=0, microsecond=0) - now).total_seconds()
         if 0 < delay <= 25 * 60:
             time.sleep(delay)
-    ticks = quotes()
+    ticks = quotes(all_symbols)
     now = datetime.now(TZ)
     day = now.date().isoformat()
     session = window(now)
@@ -247,7 +480,6 @@ def publish():
         item, move = assess(f, models[code], prices, ticks, now, session)
         records = ledger.setdefault(code, {})
         if session == "尾盘" and move is not None:
-            # Keep only the first genuine tail observation for each trading day.
             records.setdefault(day, move)
         ledger[code] = {d: records[d] for d in sorted(records)[-30:]}
         item.update(review(f, ledger[code]))
@@ -257,15 +489,15 @@ def publish():
         print(
             code,
             item["signal"],
-            item["reason"],
+            f"[{item.get('method', '无')}]",
             "40日MAE",
             item.get("closeMAE"),
             "20日MAE",
             item.get("recentMAE"),
             "误差带",
             item.get("band"),
-            "尾盘样本",
-            len(item["history"]),
+            "漂移",
+            item.get("styleDrift"),
         )
     if session in ("盘中", "尾盘") and not any(i.get("expires") for i in result):
         print("::warning::无基金通过行情时效与完整性检查，全部暂停")
@@ -283,7 +515,7 @@ def publish():
         json.dumps(report, ensure_ascii=False, allow_nan=False, separators=(",", ":")),
         encoding="utf8",
     )
-    print(session, "行情接口返回", len(ticks), "只 ETF，拟合完成", sum(m is not None for m in models.values()), "只基金")
+    print(session, "行情返回", len(ticks), "/", len(all_symbols), "只标的，拟合完成", sum(m is not None for m in models.values()), "只基金")
 
 
 if __name__ == "__main__":

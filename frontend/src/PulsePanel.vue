@@ -24,22 +24,20 @@ const summary = computed(() => {
     ? rows.reduce((s, r) => s + (r.estDayProfit ?? 0), 0)
     : null
 
-  const sellCount = rows.filter(r => r.tone === 'sell' || r.tone === 'reduce').length
   const buyCount = rows.filter(r => r.tone === 'buy' || r.tone === 'add').length
-  const holdCount = rows.filter(r => r.tone === 'hold').length
+  const waitCount = rows.filter(r => r.tone === 'wait' || r.tone === 'hold').length
+  const takeProfitCount = rows.filter(r => r.tone === 'sell' || r.tone === 'reduce').length
   const checkCount = rows.filter(r => r.tone === 'pause').length
 
   const headline = checkCount
     ? `${checkCount} 只处于临界，需人工核对`
-    : sellCount
-      ? `${sellCount} 只偏弱禁补 / 建议减卖`
+    : takeProfitCount
+      ? `${takeProfitCount} 只触发盈利保护止盈`
       : buyCount
-        ? `${buyCount} 只达到买入或加仓条件`
-        : holdCount
-          ? `${holdCount} 只维持持有观察`
-          : '全部观望，暂无操作'
+        ? `${buyCount} 只已企稳，可补仓拉低成本`
+        : '全部未企稳 · 躺平拿住严禁补仓'
 
-  return { date, totalAmount, totalCost, totalProfit, totalRet, estDayProfit, sellCount, buyCount, holdCount, headline }
+  return { date, totalAmount, totalCost, totalProfit, totalRet, estDayProfit, buyCount, waitCount, takeProfitCount, headline }
 })
 
 const timing = computed(() => {
@@ -49,9 +47,9 @@ const timing = computed(() => {
     return `${live.length} 只估算有效 · 最早 ${end.slice(11, 19)} 到期`
   }
   if (current) return '点开单只基金查看暂停原因与临界值'
-  if (status === '尾盘') return '14:45 尾盘报告更新前先看净值与临界线'
+  if (status === '尾盘') return '14:45 尾盘报告更新前先看净值与企稳线'
   if (status === '读取失败') return '请点击右上角刷新重试'
-  return '交易日 14:45 尾盘自动更新估算'
+  return '交易日 14:45 尾盘自动更新重仓+ETF 估算'
 })
 </script>
 
@@ -61,7 +59,7 @@ const timing = computed(() => {
       <path v-for="n in 22" :key="n" :d="'M90 230 C235 ' + (210 - n * 5) + ' 265 ' + (270 - n * 9) + ' 385 ' + (12 - n * 3)" />
     </svg>
     <div class="meta">
-      <span>{{ market.hasActive ? market.status + '决策 · ETF 估算' : summary.date + ' 净值 · 实盘持仓视角' }}</span>
+      <span>{{ market.hasActive ? market.status + '决策 · 重仓+ETF 估算' : summary.date + ' 净值 · 绝不割肉模式' }}</span>
       <button class="edit-btn" @click="$emit('edit')">
         <SlidersHorizontal :size="13" />
         {{ connected ? '编辑持仓 · 已直连' : '编辑持仓' }}
@@ -85,13 +83,13 @@ const timing = computed(() => {
     </div>
 
     <p v-if="summary.estDayProfit !== null" class="est-day">
-      盘中 ETF 代理估算今日变动：<b :class="summary.estDayProfit >= 0 ? 'mint' : 'peach'">{{ signedMoney(summary.estDayProfit) }}</b>
+      盘中重仓+ETF 估算今日变动：<b :class="summary.estDayProfit >= 0 ? 'mint' : 'peach'">{{ signedMoney(summary.estDayProfit) }}</b>
     </p>
 
     <div class="totals">
-      <div><b :class="{ peach: summary.sellCount }">{{ summary.sellCount }}</b> 只<span>卖 / 禁补减仓</span></div>
-      <div><b :class="{ mint: summary.buyCount }">{{ summary.buyCount }}</b> 只<span>买 / 加仓</span></div>
-      <div><b>{{ summary.holdCount }}</b> 只<span>持有观察</span></div>
+      <div><b :class="{ mint: summary.buyCount }">{{ summary.buyCount }}</b> 只<span>企稳可补 / 买</span></div>
+      <div><b>{{ summary.waitCount }}</b> 只<span>躺平禁补 / 持有</span></div>
+      <div><b :class="{ peach: summary.takeProfitCount }">{{ summary.takeProfitCount }}</b> 只<span>盈利止盈保护</span></div>
     </div>
   </section>
   <div class="timing" :class="{ live: market.live.length }">
@@ -140,7 +138,7 @@ h1 {
   margin: 10px 0 12px;
   font-weight: 650;
   line-height: 1.28;
-  font-size: clamp(20px, 5vw, 24px);
+  font-size: clamp(19px, 4.8vw, 23px);
   letter-spacing: -.3px;
 }
 .asset-bar {

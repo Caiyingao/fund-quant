@@ -180,6 +180,96 @@ small, .caption, .heading span, footer { font-size: 12px; color: var(--soft); }
 .live-move small { font-size: 12px; color: var(--soft); font-weight: 400; }
 .decision-reason { font-size: 13.5px; color: #2b443d; line-height: 1.6; }
 .decision-sub { font-size: 12px; color: #6e598c; margin-top: 6px; }
+.drift-warn {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 7px;
+  font-size: 12px;
+  color: #9c5304;
+}
+.title-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.vol-pill {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #edf3f0;
+  color: #4a635b;
+}
+.vol-pill.high {
+  background: #fff1db;
+  color: #9c5304;
+}
+.be-num { color: #9c5304; }
+
+/* DCA Cost-Down Simulator */
+.sim-box {
+  margin-top: 12px;
+  padding: 13px 15px;
+  border-radius: 12px;
+  background: #f3faf6;
+  border: 1px solid #d7e9e0;
+}
+.sim-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 620;
+  color: #144d40;
+}
+.sim-head > span { display: inline-flex; align-items: center; gap: 6px; }
+.sim-presets {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.sim-presets button {
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  background: white;
+  border: 1px solid #cde0d6;
+  color: var(--soft);
+}
+.sim-presets button.active {
+  background: var(--teal);
+  border-color: var(--teal);
+  color: white;
+  font-weight: 600;
+}
+.sim-presets input {
+  width: 82px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  border: 1px solid #cde0d6;
+  background: white;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+.sim-result {
+  font-size: 12.5px;
+  color: #365048;
+  margin-top: 9px;
+  line-height: 1.65;
+}
+.sim-guard {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  color: #7a5216;
+}
 
 /* Real Holding Strip */
 .holding-box {
