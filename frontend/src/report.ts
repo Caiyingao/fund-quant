@@ -1,70 +1,176 @@
 import { computed, onMounted, onUnmounted, shallowRef } from 'vue'
 
 export type Mode = 'step' | 'hold' | 'cross'
+export type ActionTone = 'sell' | 'reduce' | 'buy' | 'add' | 'hold' | 'wait' | 'pause'
 export const modes: Mode[] = ['step', 'cross', 'hold']
-export const labels = {step:'分批趋势',cross:'双均线',hold:'买入持有'}
-export const colors = ['#147967','#ca812c','#7c87ad']
-interface Order { day:string; action:string; nav:number; cash:number; units:number }
-interface Result { gain:number; drawdown:number; orders:Order[]; curve:number[] }
+export const labels = { step: '分批趋势', cross: '双均线', hold: '买入持有' }
+export const colors = ['#147967', '#ca812c', '#7c87ad']
+
+export interface Order { day: string; action: string; nav: number; cash: number; units: number }
+export interface Result { gain: number; drawdown: number; orders: Order[]; curve: number[] }
+
+export interface HoldingData {
+  asOf: string
+  shares: number
+  cost: number
+  amount: number
+  profit: number
+  returnPct: number | null
+  extraCash: number
+}
+
+export interface ActionAdvice {
+  action: string
+  tone: ActionTone
+  reason: string
+}
+
+export interface Triggers {
+  standMa20Pct: number
+  cross2060Pct: number | null
+}
+
+export interface LongMA {
+  ma100: number | null
+  ma250: number | null
+  dev100: number | null
+  dev250: number | null
+  historyDays: number
+}
+
 export interface Fund {
-  code:string; name:string; latest:string; forDay:string; stage:number; locked:boolean; signal:string; change:number
-  series:[string,number,number,number][]; runs:Record<Mode,Result>
+  code: string
+  name: string
+  latest: string
+  forDay: string
+  stage: number
+  locked: boolean
+  signal: string
+  change: number
+  series: [string, number, number, number, number | null, number | null][]
+  runs: Record<Mode, Result>
+  holding: HoldingData
+  advice: ActionAdvice
+  triggers: Triggers
+  longMA: LongMA
 }
+
 export interface Snapshot {
-  code:string; name:string; latest:string; stage:number; signal:string; reason:string
-  quality:string; closeMAE?:number; asOf?:string; expires?:string
-  history:{day:string;error:number}[]; tailMAE:number|null; pending:string[]
+  code: string
+  name: string
+  latest: string
+  stage: number
+  signal: string
+  tone?: ActionTone
+  reason: string
+  quality: string
+  closeMAE?: number
+  recentMAE?: number
+  valDays?: number
+  weighted?: boolean
+  band?: number
+  estMove?: number | null
+  asOf?: string
+  expires?: string
+  history: { day: string; error: number }[]
+  tailMAE: number | null
+  pending: string[]
 }
-export interface Pulse { day:string; generated:string; base:string; session:string; funds:Snapshot[] }
-interface Report { start:string; generated:string; engine:string; funds:Fund[]; pulse?:Pulse }
 
-export const pct = (n:number) => (n>0?'+':'') + n.toFixed(2)+'%'
-export const price = (n:number) => n.toFixed(4)
-export const last = (f: Fund) => f.series[f.series.length-1]
+export interface Pulse {
+  day: string
+  generated: string
+  base: string
+  session: string
+  funds: Snapshot[]
+}
 
-const cnTime = (time:number) => new Date(time+8*3600000).toISOString().slice(0,16)
-export function useReport(){
+export interface Report {
+  start: string
+  generated: string
+  engine: string
+  holdingsNote?: string
+  funds: Fund[]
+  pulse?: Pulse
+}
+
+export const pct = (n: number, digits = 2) => (n > 0 ? '+' : '') + n.toFixed(digits) + '%'
+export const price = (n: number) => n.toFixed(4)
+export const money = (n: number) => '¥' + n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+export const signedMoney = (n: number) => (n > 0 ? '+' : n < 0 ? '-' : '') + money(Math.abs(n))
+export const last = (f: Fund) => f.series[f.series.length - 1]
+
+const cnTime = (time: number) => new Date(time + 8 * 3600000).toISOString().slice(0, 16)
+
+export function useReport() {
   const data = shallowRef<Report>()
   const code = shallowRef(localStorage.getItem('fundquant-code') || '')
-  const current = computed(()=> data.value?.funds.find(x=>x.code===code.value) ?? data.value?.funds[0])
+  const current = computed(() => data.value?.funds.find(x => x.code === code.value) ?? data.value?.funds[0])
   const error = shallowRef(false)
   const loading = shallowRef(false)
   const now = shallowRef(Date.now())
-  function select(c:string){code.value=c;localStorage.setItem('fundquant-code',c)}
-  function expired(f:Fund){return error.value || cnTime(now.value) >= f.forDay+'T15:00'}
-  async function refresh(){
-    if(loading.value)return
-    loading.value=true
-    try {
-      const res = await fetch('./report.json?t='+Math.floor(Date.now()/30000),{cache:'no-store',signal:AbortSignal.timeout(15000)})
-      if (!res.ok) throw new Error(String(res.status))
-      const content:Report=await res.json()
-      if (!content.funds?.length) throw new Error('报告缺少基金')
-      const pulse=content.pulse
-      if (pulse && (pulse.base!==content.generated || pulse.funds.length!==5 ||
-        pulse.funds.some((f,i)=>f.code!==content.funds[i]?.code || !Array.isArray(f.history))))
-        throw new Error('盘中数据版本不一致')
-      data.value=content
-      error.value=false
-    } catch {error.value=true}
-    finally{loading.value=false;now.value=Date.now()}
+
+  function select(c: string) {
+    code.value = c
+    localStorage.setItem('fundquant-code', c)
   }
-  let clock:number, timer:number, lastPoll=0
-  function poll(){
-    now.value=Date.now()
-    const t=cnTime(now.value).slice(11)
-    const interval=t>='14:45' && t<'15:00' ? 30000 : 300000
-    if(now.value-lastPoll>=interval){
-      lastPoll=now.value
+
+  function expired(f: Fund) {
+    return error.value || cnTime(now.value) >= f.forDay + 'T15:00'
+  }
+
+  async function refresh() {
+    if (loading.value) return
+    loading.value = true
+    try {
+      const res = await fetch('./report.json?t=' + Math.floor(Date.now() / 30000), {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(15000),
+      })
+      if (!res.ok) throw new Error(String(res.status))
+      const content: Report = await res.json()
+      if (!content.funds?.length) throw new Error('报告缺少基金')
+      const pulse = content.pulse
+      if (pulse && (pulse.base !== content.generated || pulse.funds.length !== 5 ||
+        pulse.funds.some((f, i) => f.code !== content.funds[i]?.code || !Array.isArray(f.history)))) {
+        throw new Error('盘中数据版本不一致')
+      }
+      data.value = content
+      error.value = false
+    } catch {
+      error.value = true
+    } finally {
+      loading.value = false
+      now.value = Date.now()
+    }
+  }
+
+  let clock: number
+  let timer: number
+  let lastPoll = 0
+
+  function poll() {
+    now.value = Date.now()
+    const t = cnTime(now.value).slice(11)
+    const interval = t >= '14:45' && t < '15:00' ? 30000 : 300000
+    if (now.value - lastPoll >= interval) {
+      lastPoll = now.value
       refresh()
     }
   }
-  onMounted(()=>{
+
+  onMounted(() => {
     poll()
-    clock=window.setInterval(()=>now.value=Date.now(),1000)
-    timer=window.setInterval(poll,10000)
-    document.addEventListener('visibilitychange',poll)
+    clock = window.setInterval(() => { now.value = Date.now() }, 1000)
+    timer = window.setInterval(poll, 10000)
+    document.addEventListener('visibilitychange', poll)
   })
-  onUnmounted(()=>{clearInterval(clock);clearInterval(timer);document.removeEventListener('visibilitychange',poll)})
-  return {data,now,current,select,expired,loading,error,refresh}
+
+  onUnmounted(() => {
+    clearInterval(clock)
+    clearInterval(timer)
+    document.removeEventListener('visibilitychange', poll)
+  })
+
+  return { data, now, current, select, expired, loading, error, refresh }
 }

@@ -1,0 +1,11 @@
+{
+  "asOf": "2026-12-22",
+  "note": "默认持仓来自 2026-12-23 养基宝/支付宝截图（对应 2026-12-22 确认净值），可在页面本地覆盖调整",
+  "funds": {
+    "024481": { "amount": 8901.01, "returnPct": -47.27, "extraCash": 0 },
+    "020900": { "amount": 10375.91, "returnPct": -42.25, "extraCash": 0 },
+    "017470": { "amount": 13715.90, "returnPct": -27.54, "extraCash": 0 },
+    "007491": { "amount": 13677.76, "returnPct": -21.81, "extraCash": 0 },
+    "016874": { "amount": 9038.12, "returnPct": -50.36, "extraCash": 0 }
+  }
+}

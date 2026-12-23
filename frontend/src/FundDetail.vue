@@ -1,102 +1,277 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue'
-import { ArrowUpRight, Download, ArrowUp, CircleCheck, CircleDashed, AlertTriangle } from '@lucide/vue'
-import { labels, modes, colors, price, pct, type Mode } from './report'
-import { positions, type Holding, type Market } from './conditions'
+import {
+  ArrowUpRight,
+  Download,
+  ArrowUp,
+  SlidersHorizontal,
+  ShieldAlert,
+  TrendingUp,
+  Eye,
+  Compass,
+  Gauge,
+} from '@lucide/vue'
+import { labels, modes, colors, price, pct, money, signedMoney, type Mode } from './report'
+import type { DecisionRow, Market } from './conditions'
 import FundChart from './FundChart.vue'
 
-const props=defineProps<{
-  row:Holding; snapshot?:Market['rows'][number]; market:Market; expired:boolean; start:string
+const props = defineProps<{
+  row: DecisionRow
+  market: Market
+  expired: boolean
+  start: string
 }>()
-const fund=computed(()=>props.row.fund)
-const recent=computed(()=>fund.value.runs.step.orders.at(-1))
-const compare=shallowRef(false)
-const period=shallowRef(120)
-const mode=shallowRef<Mode>('step')
-const orders=computed(()=>fund.value.runs[mode.value].orders.slice().reverse())
-function download(){
-  const csv=['净值日,模拟操作,成交净值,金额(元),份额',...orders.value.map(o=>[o.day,o.action,o.nav,o.cash,o.units].join(','))]
-  const link=document.createElement('a')
-  link.href=URL.createObjectURL(new Blob(['\ufeff'+csv.join('\r\n')],{type:'text/csv;charset=utf-8'}))
-  link.download=fund.value.code+'-'+labels[mode.value]+'.csv'
+
+defineEmits<{ edit: [] }>()
+
+const fund = computed(() => props.row.fund)
+const snapshot = computed(() => props.row.snapshot)
+const compare = shallowRef(false)
+const period = shallowRef(120)
+const mode = shallowRef<Mode>('step')
+const showLongMA = shallowRef(true)
+const orders = computed(() => fund.value.runs[mode.value].orders.slice().reverse())
+
+const chartKeys = computed(() => {
+  if (compare.value) return modes.map((k, i) => ({ label: labels[k], color: colors[i] }))
+  const base = [
+    { label: '单位净值', color: colors[0] },
+    { label: 'MA20 ' + price(props.row.fast), color: colors[1] },
+    { label: 'MA60 ' + price(props.row.slow), color: colors[2] },
+  ]
+  if (showLongMA.value) {
+    if (fund.value.longMA.ma100 !== null) base.push({ label: 'MA100 ' + price(fund.value.longMA.ma100), color: '#8a5a9e' })
+    if (fund.value.longMA.ma250 !== null) base.push({ label: 'MA250 ' + price(fund.value.longMA.ma250), color: '#c45b4d' })
+  }
+  return base
+})
+
+function download() {
+  const csv = [
+    '净值日,模拟操作,成交净值,金额(元),份额',
+    ...orders.value.map(o => [o.day, o.action, o.nav, o.cash, o.units].join(',')),
+  ]
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(new Blob(['\ufeff' + csv.join('\r\n')], { type: 'text/csv;charset=utf-8' }))
+  link.download = fund.value.code + '-' + labels[mode.value] + '.csv'
   link.click()
   URL.revokeObjectURL(link.href)
 }
 </script>
+
 <template>
   <article>
     <section class="panel detail">
       <div class="heading">
-        <small>{{fund.code}} · {{fund.latest}} 正式净值</small>
-        <a class="return" href="#home"><ArrowUp :size="14"/>基金列表</a>
+        <small>{{ fund.code }} · {{ fund.latest }} 确认净值 · 适用交易日 {{ fund.forDay }}</small>
+        <a class="return" href="#home"><ArrowUp :size="14" />返回列表</a>
       </div>
-      <h2><a :href="'https://fund.eastmoney.com/'+fund.code+'.html'" target="_blank" rel="noopener">{{fund.name}} <ArrowUpRight :size="17"/></a></h2>
-      <div class="prices">
-        <span>单位净值<b>{{price(row.nav)}}</b><em :class="fund.change>0?'up':'down'">{{pct(fund.change)}}</em></span>
-        <span>20 日线<b>{{price(row.fast)}}</b></span>
-        <span>60 日线<b>{{price(row.slow)}}</b></span>
-      </div>
-      <div class="conditions">
-        <div class="check">
-          <CircleCheck v-if="row.streak===5" :size="18"/><CircleDashed v-else :size="18"/>
-          <div><strong>加仓条件 · {{row.streak===5?'已达标':'连续 '+row.streak+' / 5 天'}}</strong>
-            <p>{{row.addNote}}</p>
-            <div class="checks">
-              <span :class="{pass:row.nav>row.fast}">{{row.nav>row.fast?'✓':'○'}} 净值高于 20 日线</span>
-              <span :class="{pass:row.fast>row.slow}">{{row.fast>row.slow?'✓':'○'}} 20 日线高于 60 日线</span>
-            </div>
-          </div>
+      <h2>
+        <a :href="'https://fund.eastmoney.com/' + fund.code + '.html'" target="_blank" rel="noopener">
+          {{ fund.name }} <ArrowUpRight :size="17" />
+        </a>
+      </h2>
+
+      <!-- Hero Decision Banner -->
+      <section class="decision-card" :class="'card-' + row.tone">
+        <div class="decision-top">
+          <span class="decision-kicker">
+            <ShieldAlert v-if="row.tone === 'sell' || row.tone === 'reduce'" :size="16" />
+            <TrendingUp v-else-if="row.tone === 'buy' || row.tone === 'add'" :size="16" />
+            <Eye v-else :size="16" />
+            今日操作结论 · {{ row.sourceTag }}
+          </span>
+          <span v-if="row.isLiveDecision && snapshot?.asOf" class="decision-time">
+            行情 {{ snapshot.asOf.slice(11, 19) }} · 有效至 {{ snapshot.expires?.slice(11, 19) }}
+          </span>
+          <span v-else class="decision-time">
+            {{ expired ? '已过 15:00 仅复盘' : '15:00 前下单参考' }}
+          </span>
         </div>
-        <div class="check" :class="row.risk">
-          <AlertTriangle v-if="row.risk!=='clear'" :size="18"/><CircleCheck v-else :size="18"/>
-          <div><strong>卖出条件 · {{row.sell}}</strong>
-            <p>{{row.sellNote}}</p>
-            <p>20 日线{{row.fast===row.slow?'等于':row.fast>row.slow?'高于':'低于'}} 60 日线{{row.fast===row.slow?'':' '+price(Math.abs(row.fast-row.slow))}}。</p>
-          </div>
+
+        <div class="decision-main">
+          <strong class="decision-title">{{ row.action }}</strong>
+          <span v-if="row.estMove !== null" class="live-move" :class="row.estMove >= 0 ? 'up' : 'down'">
+            ETF 代理估算 {{ pct(row.estMove) }}
+            <small v-if="snapshot?.band">（±{{ snapshot.band.toFixed(2) }}%）</small>
+          </span>
         </div>
-      </div>
-      <section class="model-box">
-        <div class="model-head">模拟仓位 · {{positions[fund.stage]}}<b>{{snapshot?.live ? market.status+' · '+snapshot.signal : market.current || market.status==='读取失败' ? '信号暂停' : (expired?'复盘 · ':'净值模型 · ')+fund.signal}}</b></div>
-        <p v-if="snapshot?.live">{{snapshot.reason}}。行情 {{snapshot.asOf?.slice(11,19)}}，有效至 {{snapshot.expires?.slice(11,19)}}。</p>
-        <p v-else-if="snapshot && market.current">{{snapshot.reason}}，本次无有效盘中信号。</p>
-        <p v-if="fund.locked">模型处于赎回后的等待期，暂不可重新建仓。</p>
-        <p>净值模型 · {{fund.forDay}} {{fund.signal}}{{expired?'（已过期，仅复盘）':''}}</p>
-        <p v-if="recent">最近一次模拟{{recent.action}} · {{recent.day}}，净值 {{price(recent.nav)}}。</p>
-        <p>{{fund.stage===0?'模型空仓不代表你已卖出。':'模型仓位独立于你的持仓。'}}赎回前请核对支付宝持有天数和费用。</p>
+
+        <p class="decision-reason">{{ row.reason }}</p>
+        <p v-if="!row.isLiveDecision && market.current && snapshot" class="decision-sub">
+          盘中估算当前暂停：{{ snapshot.reason }}（下方临界线可直接对照实时行情判断）。
+        </p>
       </section>
+
+      <!-- Real Holding Strip -->
+      <section class="holding-box">
+        <div class="holding-head">
+          <span>我的真实持仓 · {{ row.holdingLabel }}</span>
+          <button class="inline-edit" @click="$emit('edit')">
+            <SlidersHorizontal :size="13" />调整金额/预算
+          </button>
+        </div>
+        <div v-if="row.holding.shares > 0" class="holding-grid">
+          <div>
+            <span>当前现值</span>
+            <b>{{ money(row.holding.amount) }}</b>
+          </div>
+          <div>
+            <span>估算成本</span>
+            <b>{{ money(row.holding.cost) }}</b>
+          </div>
+          <div>
+            <span>累计盈亏</span>
+            <b :class="row.holding.profit >= 0 ? 'up' : 'down'">
+              {{ signedMoney(row.holding.profit) }}
+              <small v-if="row.holding.returnPct !== null">{{ pct(row.holding.returnPct, 2) }}</small>
+            </b>
+          </div>
+          <div>
+            <span>预留加仓金</span>
+            <b>{{ row.holding.extraCash > 0 ? money(row.holding.extraCash) : '无（满仓）' }}</b>
+          </div>
+        </div>
+        <p v-else class="empty-note">
+          当前设置为空仓{{ row.holding.extraCash > 0 ? `，预留建仓资金 ${money(row.holding.extraCash)}` : '' }}。趋势转强站上 20 日线时将提示建仓。
+        </p>
+        <p class="fee-note">
+          基准份额约 {{ row.holding.shares.toFixed(2) }} 份（以 {{ row.holding.asOf }} 净值锚定自动随净值更新）；卖出前请在支付宝核对各笔持有天数（未满 7 天 1.5%，财通/南方/广发 7–30 天 0.5%）。
+        </p>
+      </section>
+
+      <!-- Price & Key Moving Averages -->
+      <div class="prices">
+        <span>单位净值<b>{{ price(row.nav) }}</b><em :class="fund.change > 0 ? 'up' : 'down'">{{ pct(fund.change) }}</em></span>
+        <span>20 日线<b>{{ price(row.fast) }}</b><em>{{ pct((row.nav / row.fast - 1) * 100, 1) }}</em></span>
+        <span>60 日线<b>{{ price(row.slow) }}</b><em>{{ pct((row.nav / row.slow - 1) * 100, 1) }}</em></span>
+      </div>
+
+      <!-- Today Trigger Thresholds & Long-MA Reference -->
+      <div class="cards-two">
+        <div class="info-card">
+          <div class="info-head"><Compass :size="15" />今日触发临界线（14:45–15:00 对照）</div>
+          <ul>
+            <li><b>站上 / 跌破 20 日线：</b>{{ row.ma20Hint }}</li>
+            <li><b>20 / 60 均线翻多 / 翻空：</b>{{ row.crossHint }}</li>
+            <li><b>加仓连续进度：</b>{{ row.streak }} / 5 个净值日（需连续满足 净值 &gt; MA20 &gt; MA60）</li>
+          </ul>
+        </div>
+
+        <div class="info-card">
+          <div class="info-head">
+            <Gauge :size="15" />长均线位置参考（对比支付宝定投视角）
+          </div>
+          <div class="long-ma-pills">
+            <span class="pill" :class="'pill-' + row.longMaTone">{{ row.longMaLabel }}</span>
+            <span class="pill pill-muted">历史净值 {{ fund.longMA.historyDays }} 天</span>
+          </div>
+          <ul>
+            <li>
+              <b>MA100（约半年）：</b>
+              <template v-if="fund.longMA.ma100 !== null">{{ price(fund.longMA.ma100) }}（偏离 {{ pct(fund.longMA.dev100!, 1) }}）</template>
+              <template v-else>数据不足 100 天</template>
+            </li>
+            <li>
+              <b>MA250（年线）：</b>
+              <template v-if="fund.longMA.ma250 !== null">{{ price(fund.longMA.ma250) }}（偏离 {{ pct(fund.longMA.dev250!, 1) }}）</template>
+              <template v-else>数据不足 250 天</template>
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- ETF Proxy Diagnostics -->
       <details v-if="snapshot" class="metrics">
-        <summary>查看 ETF 估算误差 · 拟合质量{{snapshot.quality}}</summary>
-        <p>近 20 日收盘平均误差 {{snapshot.closeMAE?.toFixed(3)??'—'}} 个百分点。</p>
-        <p v-if="snapshot.tailMAE!==null">尾盘平均误差 {{snapshot.tailMAE.toFixed(3)}} 个百分点，共 {{snapshot.history.length}} 次。</p>
-        <p v-else>真实尾盘样本尚未积累。</p>
-        <p v-if="snapshot.pending.length">待确认净值日 {{snapshot.pending.join('、')}}</p>
-        <p v-for="point in snapshot.history.slice().reverse()" :key="point.day">{{point.day}}　绝对误差 {{point.error.toFixed(3)}} 个百分点</p>
+        <summary>
+          ETF 盘中估算精度 · 拟合质量「{{ snapshot.quality }}」· 40 日 MAE {{ snapshot.closeMAE?.toFixed(3) ?? '—' }}% · 误差带 ±{{ snapshot.band?.toFixed(2) ?? '—' }}%
+        </summary>
+        <p>
+          回归方式：{{ snapshot.weighted ? '7 只科技宽基 ETF 指数衰减加权岭回归（半衰期 25 天，主动基金）' : '单跟踪 ETF 岭回归（指数基金）' }}。
+        </p>
+        <p>
+          近 {{ snapshot.valDays ?? 40 }} 日收盘平均绝对误差 {{ snapshot.closeMAE?.toFixed(3) ?? '—' }} 个百分点，近 20 日误差 {{ snapshot.recentMAE?.toFixed(3) ?? '—' }} 个百分点，P90 扰动带 ±{{ snapshot.band?.toFixed(3) ?? '—' }} 个百分点。
+        </p>
+        <p v-if="snapshot.tailMAE !== null">
+          实测尾盘平均误差 {{ snapshot.tailMAE.toFixed(3) }} 个百分点（共 {{ snapshot.history.length }} 次）。
+        </p>
+        <p v-else>真实尾盘复盘样本尚未积累（交易日 14:45 首次有效快照后开始记录）。</p>
+        <p v-if="snapshot.pending.length">待确认净值日：{{ snapshot.pending.join('、') }}</p>
+        <p v-for="point in snapshot.history.slice().reverse()" :key="point.day">
+          {{ point.day }}　实测尾盘误差 {{ point.error.toFixed(3) }} 个百分点
+        </p>
       </details>
     </section>
+
+    <!-- Chart -->
     <section class="panel detail chart">
       <div class="toolbar">
-        <div class="tabs"><button :class="{active:!compare}" @click="compare=false">净值走势</button>
-        <button :class="{active:compare}" @click="compare=true">策略收益</button></div>
-        <div class="ranges"><button v-for="n in [30,60,120,0]" :key="n" :class="{active:period===n}" @click="period=n">{{n?n+'日':'全部'}}</button></div>
+        <div class="tabs">
+          <button :class="{ active: !compare }" @click="compare = false">净值与均线</button>
+          <button :class="{ active: compare }" @click="compare = true">策略收益对比</button>
+        </div>
+        <div class="ranges">
+          <button v-if="!compare" class="toggle-long" :class="{ active: showLongMA }" @click="showLongMA = !showLongMA">
+            MA100/250
+          </button>
+          <button v-for="n in [30, 60, 120, 0]" :key="n" :class="{ active: period === n }" @click="period = n">
+            {{ n ? n + '日' : '全部' }}
+          </button>
+        </div>
       </div>
-      <div class="keys"><span v-for="(item,i) in (compare?modes.map(k=>labels[k]):['单位净值','MA20 '+price(row.fast),'MA60 '+price(row.slow)])" :key="item">
-        <i :style="{background:colors[i]}"/>{{item}}</span></div>
-      <FundChart :fund="fund" :compare="compare" :period="period"/>
-      <div class="caption">{{compare?'收益率以完整回测起点为基准，区间切换只缩放图表。':'收盘后公布的净值用于下一开放日信号。'}}</div>
+      <div class="keys">
+        <span v-for="item in chartKeys" :key="item.label">
+          <i :style="{ background: item.color }" />{{ item.label }}
+        </span>
+      </div>
+      <FundChart :fund="fund" :compare="compare" :period="period" :show-long-m-a="showLongMA" />
+      <div class="caption">
+        {{ compare ? '策略曲线以 1 万元独立模拟为基准，与上方你的真实持仓金额分开计算。' : '实线为净值与 MA20，虚线为 MA60，点线为 MA100 / MA250 长期位置参考。' }}
+      </div>
     </section>
+
+    <!-- Strategy Benchmark Backtest -->
     <section class="panel stats">
-      <div class="heading"><h3>策略回测</h3><span>{{start}} — {{fund.latest}}</span></div>
-      <table><thead><tr><th>独立模拟</th><th>累计收益</th><th>最大回撤</th><th>交易数</th></tr></thead>
-      <tbody><tr v-for="(m,i) in modes" :key="m"><td><i :style="{background:colors[i]}"/>{{labels[m]}}</td>
-      <td :class="fund.runs[m].gain>0?'up':'down'">{{pct(fund.runs[m].gain)}}</td>
-      <td>{{pct(fund.runs[m].drawdown)}}</td><td>{{fund.runs[m].orders.length}}</td></tr></tbody></table>
-      <div class="heading ledger"><h3>模拟交易</h3>
-        <select v-model="mode" aria-label="交易策略"><option v-for="m in modes" :key="m" :value="m">{{labels[m]}}</option></select>
-        <button class="icon" title="导出 CSV" aria-label="导出交易 CSV" @click="download"><Download :size="16"/></button>
+      <div class="heading">
+        <h3>策略基准回测（独立模拟 1 万元）</h3>
+        <span>{{ start }} — {{ fund.latest }}</span>
       </div>
-      <table><thead><tr><th>成交净值日</th><th>动作</th><th>净值</th><th>金额 / 元</th></tr></thead>
-      <tbody><tr v-for="o in orders" :key="o.day"><td>{{o.day}}</td><td>{{o.action}}</td><td>{{price(o.nav)}}</td><td>{{o.cash.toFixed(2)}}</td></tr></tbody></table>
-      <p v-if="!orders.length">该区间没有模拟交易。</p>
+      <table>
+        <thead>
+          <tr><th>策略</th><th>累计收益</th><th>最大回撤</th><th>交易数</th></tr>
+        </thead>
+        <tbody>
+          <tr v-for="(m, i) in modes" :key="m">
+            <td><i :style="{ background: colors[i] }" />{{ labels[m] }}</td>
+            <td :class="fund.runs[m].gain > 0 ? 'up' : 'down'">{{ pct(fund.runs[m].gain) }}</td>
+            <td>{{ pct(fund.runs[m].drawdown) }}</td>
+            <td>{{ fund.runs[m].orders.length }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="heading ledger">
+        <h3>模拟交易明细</h3>
+        <select v-model="mode" aria-label="交易策略">
+          <option v-for="m in modes" :key="m" :value="m">{{ labels[m] }}</option>
+        </select>
+        <button class="icon" title="导出 CSV" aria-label="导出交易 CSV" @click="download">
+          <Download :size="16" />
+        </button>
+      </div>
+      <table>
+        <thead>
+          <tr><th>成交净值日</th><th>动作</th><th>净值</th><th>金额 / 元</th></tr>
+        </thead>
+        <tbody>
+          <tr v-for="o in orders" :key="o.day + o.action">
+            <td>{{ o.day }}</td>
+            <td>{{ o.action }}</td>
+            <td>{{ price(o.nav) }}</td>
+            <td>{{ o.cash.toFixed(2) }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <p v-if="!orders.length" class="empty-note">该区间没有模拟交易。</p>
     </section>
   </article>
 </template>

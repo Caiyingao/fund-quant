@@ -1,4 +1,4 @@
-"""Point-in-time ETF proxy model. Keep estimates separate from confirmed NAVs."""
+"""Point-in-time ETF proxy model with 40-day rolling validation and decay-weighted ridge for active funds."""
 import json
 import math
 import os
@@ -12,18 +12,21 @@ import numpy as np
 import requests
 from xalpha.cons import opendate
 
-from report import FUNDS, ROOT, TZ
+from report import FUNDS, ROOT, TZ, evaluate_action
 
 PUBLIC = ROOT / "frontend/public"
 BASKET = ("sh515880", "sh588200", "sz159995", "sh515260", "sz159915", "sh510300", "sh512100")
 FACTORS = {"020900": ("sh515880",), "017470": ("sh588200",)}
 HEADERS = {"User-Agent": "Mozilla/5.0"}
+TRAIN_WINDOW = 60
+VAL_WINDOW = 40
+ACTIVE_HALFLIFE = 25
 
 
 def history(symbol):
     url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
     try:
-        r = requests.get(url, params={"param": f"{symbol},day,,,110,qfq"}, headers=HEADERS, timeout=10)
+        r = requests.get(url, params={"param": f"{symbol},day,,,160,qfq"}, headers=HEADERS, timeout=10)
         r.raise_for_status()
         data = r.json()["data"][symbol]
         bars = data.get("qfqday") or data["day"]
@@ -57,10 +60,11 @@ def quotes():
 
 
 def fit(fund, prices):
-    # Each of 20 out-of-sample close-to-close predictions uses the preceding 60 days.
+    # Each of 40 out-of-sample close-to-close predictions uses the preceding 60 days.
     symbols = FACTORS.get(fund["code"], BASKET)
-    rows = fund["series"][-81:]
-    if len(rows) < 81:
+    need = TRAIN_WINDOW + VAL_WINDOW + 1
+    rows = fund["series"][-need:]
+    if len(rows) < need:
         return None
     try:
         values = np.array([[nav, *(prices[s][day] for s in symbols)] for day, nav, *_ in rows])
@@ -70,48 +74,87 @@ def fit(fund, prices):
     if not np.isfinite(returns).all() or np.abs(returns).max() > 21:
         return None
     y, x = returns[:, 0], returns[:, 1:]
+    is_active = len(symbols) > 1
+    lam = 10.0 if is_active else 5.0
+    if is_active:
+        idx = np.arange(TRAIN_WINDOW)
+        weights = 0.5 ** ((TRAIN_WINDOW - 1 - idx) / ACTIVE_HALFLIFE)
+        weights = weights / weights.mean()
+    else:
+        weights = np.ones(TRAIN_WINDOW)
+    root_w = np.sqrt(weights)
+
     errors = []
-    for i in range(60, 81):
-        block = x[i-60:i]
-        # Small ridge penalty on percentage-point returns, no daily drift assumption.
-        beta = np.linalg.solve(block.T @ block + 5 * np.eye(len(symbols)), block.T @ y[i-60:i])
-        if i < 80:
+    total = TRAIN_WINDOW + VAL_WINDOW
+    for i in range(TRAIN_WINDOW, total + 1):
+        bx = x[i - TRAIN_WINDOW:i] * root_w[:, None]
+        by = y[i - TRAIN_WINDOW:i] * root_w
+        beta = np.linalg.solve(bx.T @ bx + lam * np.eye(len(symbols)), bx.T @ by)
+        if i < total:
             errors.append(abs(float(x[i] @ beta - y[i])))
     mae = float(np.mean(errors))
-    baseline = float(np.mean(np.abs(y[-20:])))
-    band = max(0.3, float(np.quantile(errors, .9)))
-    quality = "低" if mae > 1.5 or mae >= .8 * baseline else "中"
-    if len(symbols) == 1 and mae <= .5 and quality != "低":
+    recent_mae = float(np.mean(errors[-20:]))
+    baseline = float(np.mean(np.abs(y[-VAL_WINDOW:])))
+    band = max(0.3, float(np.quantile(errors, 0.9)))
+    quality = "低" if mae > 1.5 or recent_mae > 1.65 or mae >= 0.8 * baseline else "中"
+    if not is_active and mae <= 0.5 and recent_mae <= 0.6 and quality != "低":
         quality = "较高"
-    return symbols, beta, dict(closeMAE=round(mae, 3), quality=quality, band=round(band, 3))
+    return symbols, beta, dict(
+        closeMAE=round(mae, 3),
+        recentMAE=round(recent_mae, 3),
+        valDays=VAL_WINDOW,
+        weighted=is_active,
+        quality=quality,
+        band=round(band, 3),
+    )
 
 
-def decide(fund, move):
-    """One tentative observation at today's close, never written to the xalpha history."""
+def decide_holding(fund, move):
+    """Evaluate real-holding buy/sell/hold action under today's tentative move."""
     series = fund["series"]
     nav = series[-1][1] * (1 + move / 100)
     fast = (sum(r[1] for r in series[-19:]) + nav) / 20
     slow = (sum(r[1] for r in series[-59:]) + nav) / 60
-    stage = fund["stage"]
-    if fast <= slow:
-        return ("卖出预警" if stage else "等待"), "估算后 20 日线未高于 60 日线"
-    if fund["locked"]:
-        return "等待", "赎回后的模拟等待期未结束"
-    if nav <= fast:
-        return ("持有观察" if stage else "等待"), "估算值未站上 20 日线"
-    if stage == 0:
-        return "买入观察", "趋势向上且估算值高于 20 日线"
-    if stage == 1:
-        if all(n > m20 > m60 for _, n, m20, m60 in series[-4:]):
-            return "加仓观察", "含本次估算连续五天满足条件"
-        return "持有观察", "尚未连续五天满足条件"
-    return "持有观察", "模拟仓位已达两档"
+    prev_up = series[-1][2] > series[-1][3]
+    streak = 0
+    if nav > fast > slow:
+        streak = 1
+        for r in reversed(series[-4:]):
+            if not (r[1] > r[2] > r[3]):
+                break
+            streak += 1
+    holding = fund.get("holding") or {}
+    shares = float(holding.get("shares", 0))
+    cost = float(holding.get("cost", 0))
+    extra_cash = float(holding.get("extraCash", 0))
+    est_return = ((shares * nav / cost - 1) * 100) if shares > 0 and cost > 0 else holding.get("returnPct")
+    result = evaluate_action(
+        nav=nav,
+        ma20=fast,
+        ma60=slow,
+        prev_up=prev_up,
+        streak=streak,
+        shares=shares,
+        extra_cash=extra_cash,
+        return_pct=est_return,
+        locked=bool(fund.get("locked", False)),
+    )
+    return result["action"], result["tone"], result["reason"]
 
 
 def assess(fund, model, prices, ticks, now, session):
     code = fund["code"]
-    item = dict(code=code, name=FUNDS[code], latest=fund["latest"], stage=fund["stage"],
-                signal="暂停", reason="缺少连续行情或净值", quality="未知")
+    item = dict(
+        code=code,
+        name=FUNDS[code],
+        latest=fund["latest"],
+        stage=fund["stage"],
+        signal="暂停",
+        tone="pause",
+        reason="缺少连续行情或净值",
+        quality="未知",
+        estMove=None,
+    )
     if model is None:
         return item, None
     symbols, beta, diagnostics = model
@@ -130,13 +173,14 @@ def assess(fund, model, prices, ticks, now, session):
     if any(not 0 <= (now - ticks[s][0]).total_seconds() <= 180 for s in symbols):
         item["reason"] = "行情时间异常或滞后超过 3 分钟"
         return item, None
-    if any(abs(prices[s][fund["latest"]] / ticks[s][2] - 1) > .005 for s in symbols):
+    if any(abs(prices[s][fund["latest"]] / ticks[s][2] - 1) > 0.005 for s in symbols):
         item["reason"] = "行情昨收与日线不一致"
         return item, None
     move = float(beta @ [ticks[s][1] for s in symbols])
     if not math.isfinite(move) or abs(move) > 20:
         item["reason"] = "估算异常"
         return item, None
+    item["estMove"] = round(move, 2)
     end = (15, 0) if session == "尾盘" else ((11, 30) if now.hour < 12 else (14, 45))
     cutoff = now.replace(hour=end[0], minute=end[1], second=0, microsecond=0)
     item["expires"] = min(oldest + timedelta(minutes=10), cutoff).isoformat(timespec="seconds")
@@ -144,11 +188,11 @@ def assess(fund, model, prices, ticks, now, session):
         item["reason"] = "历史拟合误差较大"
     else:
         band = diagnostics["band"]
-        signal, reason = decide(fund, move)
-        if any(decide(fund, move + delta)[0] != signal for delta in (-band, band)):
-            item["reason"] = "估算误差范围内信号不稳定"
+        signal, tone, reason = decide_holding(fund, move)
+        if any(decide_holding(fund, move + delta)[0] != signal for delta in (-band, band)):
+            item["reason"] = f"估算涨跌 {move:+.2f}%（误差带 ±{band:.2f}%）跨越触发边界，请结合临界值人工核对"
         else:
-            item.update(signal=signal, reason=reason)
+            item.update(signal=signal, tone=tone, reason=reason)
     return item, move
 
 
@@ -158,8 +202,11 @@ def review(fund, records):
     # Reconcile on any later run, including the next morning if NAV publication was late.
     errors = [{"day": d, "error": round(abs(records[d] - returns[d]), 3)}
               for d in sorted(records) if d in returns][-20:]
-    return {"history": errors, "tailMAE": round(sum(e["error"] for e in errors) / len(errors), 3)
-            if errors else None, "pending": [d for d in records if d not in returns]}
+    return {
+        "history": errors,
+        "tailMAE": round(sum(e["error"] for e in errors) / len(errors), 3) if errors else None,
+        "pending": [d for d in records if d not in returns],
+    }
 
 
 def window(now):
@@ -205,18 +252,37 @@ def publish():
         ledger[code] = {d: records[d] for d in sorted(records)[-30:]}
         item.update(review(f, ledger[code]))
         if len(item["history"]) >= 5 and item["tailMAE"] > 1.5:
-            item.update(quality="低", signal="暂停", reason="实测尾盘平均误差超过 1.5 个百分点")
+            item.update(quality="低", signal="暂停", tone="pause", reason="实测尾盘平均误差超过 1.5 个百分点")
         result.append(item)
-        print(code, item["signal"], item["reason"], "收盘拟合 MAE", item.get("closeMAE"), "尾盘样本", len(item["history"]))
+        print(
+            code,
+            item["signal"],
+            item["reason"],
+            "40日MAE",
+            item.get("closeMAE"),
+            "20日MAE",
+            item.get("recentMAE"),
+            "误差带",
+            item.get("band"),
+            "尾盘样本",
+            len(item["history"]),
+        )
     if session in ("盘中", "尾盘") and not any(i.get("expires") for i in result):
         print("::warning::无基金通过行情时效与完整性检查，全部暂停")
     if state:
         state.write_text(json.dumps(ledger, allow_nan=False))
-    payload = dict(generated=now.isoformat(timespec="seconds"), base=report["generated"],
-                   session=session, day=day, funds=result)
+    payload = dict(
+        generated=now.isoformat(timespec="seconds"),
+        base=report["generated"],
+        session=session,
+        day=day,
+        funds=result,
+    )
     report["pulse"] = payload
-    (PUBLIC / "report.json").write_text(json.dumps(report, ensure_ascii=False, allow_nan=False,
-                                                 separators=(",", ":")), encoding="utf8")
+    (PUBLIC / "report.json").write_text(
+        json.dumps(report, ensure_ascii=False, allow_nan=False, separators=(",", ":")),
+        encoding="utf8",
+    )
     print(session, "行情接口返回", len(ticks), "只 ETF，拟合完成", sum(m is not None for m in models.values()), "只基金")
 
 
