@@ -23,6 +23,7 @@ import {
   type CommitResult,
   type HoldingsFile,
   type HoldingsFileEntry,
+  type SyncState,
 } from './portfolio'
 
 const props = defineProps<{
@@ -34,6 +35,8 @@ const props = defineProps<{
   hasToken: boolean
   remoteHoldings: HoldingsFile | null
   syncing: boolean
+  syncState: SyncState
+  syncMessage: string
   syncError: string
   lastCommit: CommitResult | null
 }>()
@@ -315,11 +318,13 @@ function clearPosition(fund: Fund) {
 }
 
 function saveToken() {
-  emit('setToken', tokenInput.value)
-  if (tokenInput.value.trim()) {
-    emit('fetchRemote')
-    showToast('Token 已保存在当前浏览器，正在从 GitHub 同步最新 holdings.json')
+  const cleaned = tokenInput.value.trim()
+  if (!cleaned) {
+    showToast('请先粘贴 GitHub Token')
+    return
   }
+  emit('setToken', cleaned)
+  emit('fetchRemote')
 }
 
 function clearToken() {
@@ -352,8 +357,8 @@ const rowMap = computed(() => Object.fromEntries(props.rows.map(r => [r.fund.cod
         <button class="back-btn" @click="$emit('back')">
           <ArrowLeft :size="15" />返回今日决策
         </button>
-        <span class="sync-pill" :class="{ custom: hasToken }">
-          {{ hasToken ? 'GitHub 直连已就绪 · 单一数据源 backend/holdings.json' : '未配置 Token（配置后可直接写入 GitHub）' }}
+        <span class="sync-pill" :class="{ custom: syncState === 'connected', err: syncState === 'error' }">
+          {{ syncState === 'connected' ? '✓ 已连上 GitHub（读写正常）' : syncState === 'connecting' ? '正在验证连接…' : syncState === 'error' ? '✗ 连接失败，请看下方原因' : hasToken ? '已填 Token（点击测试连接）' : '未配置 Token' }}
         </span>
       </div>
 
@@ -408,12 +413,18 @@ const rowMap = computed(() => Object.fromEntries(props.rows.map(r => [r.fund.cod
             autocomplete="off"
             placeholder="粘贴 github_pat_... 后点保存"
           />
-          <button type="button" class="btn-teal-sm" :disabled="syncing" @click="saveToken">保存并连接</button>
+          <button type="button" class="btn-teal-sm" :disabled="syncing" @click="saveToken">
+            {{ syncing ? '连接中…' : '保存并连接' }}
+          </button>
           <button v-if="hasToken" type="button" class="btn-ghost" :disabled="syncing" @click="$emit('fetchRemote')">
-            <RefreshCw :size="13" :class="{ spin: syncing }" />拉取最新
+            <RefreshCw :size="13" :class="{ spin: syncing }" />重新测试
           </button>
           <button v-if="hasToken" type="button" class="btn-danger-ghost" @click="clearToken">清除</button>
         </div>
+        <p v-if="syncError" role="alert" class="token-status err">✗ {{ syncError }}</p>
+        <p v-else-if="syncMessage" role="status" class="token-status ok">
+          {{ syncState === 'connected' ? '✓ ' : '' }}{{ syncMessage }}
+        </p>
       </div>
 
       <div class="hero-actions">
@@ -593,6 +604,16 @@ const rowMap = computed(() => Object.fromEntries(props.rows.map(r => [r.fund.cod
   color: #8f5306;
 }
 .sync-pill.custom { background: #dff5eb; color: #06694e; font-weight: 600; }
+.sync-pill.err { background: #ffece9; color: #b4281b; font-weight: 600; }
+.token-status {
+  margin-top: 9px;
+  font-size: 12.5px;
+  font-weight: 560;
+  padding: 7px 10px;
+  border-radius: 8px;
+}
+.token-status.ok { background: #dff5eb; color: #06684d; }
+.token-status.err { background: #ffece9; color: #b4281b; }
 .hero-body {
   display: grid;
   grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);

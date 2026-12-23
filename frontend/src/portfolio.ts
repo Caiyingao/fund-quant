@@ -311,11 +311,25 @@ function parseGitHubError(status: number): string {
   return `GitHub API 请求失败（HTTP ${status}）`
 }
 
+export type SyncState = 'idle' | 'connecting' | 'connected' | 'error'
+
+function formatNetworkError(err: unknown, fallback: string): string {
+  if (err instanceof DOMException && err.name === 'TimeoutError') {
+    return '连接 api.github.com 超时（12秒），请检查网络或代理后重试'
+  }
+  if (err instanceof TypeError) {
+    return '无法连接 api.github.com（网络异常或被拦截），请检查网络/代理'
+  }
+  return err instanceof Error ? err.message : fallback
+}
+
 export function usePortfolio() {
   const token = ref(loadToken())
   const remoteHoldings = shallowRef<HoldingsFile | null>(null)
   const remoteSha = ref('')
   const syncing = ref(false)
+  const syncState = ref<SyncState>('idle')
+  const syncMessage = ref('')
   const syncError = ref('')
   const lastCommit = shallowRef<CommitResult | null>(null)
   const hasToken = computed(() => token.value.length > 0)
@@ -324,6 +338,8 @@ export function usePortfolio() {
     const cleaned = next.trim()
     token.value = cleaned
     syncError.value = ''
+    syncMessage.value = ''
+    syncState.value = 'idle'
     if (cleaned) {
       localStorage.setItem(TOKEN_KEY, cleaned)
     } else {
@@ -336,23 +352,53 @@ export function usePortfolio() {
   async function fetchRemote(): Promise<{ sha: string; data: HoldingsFile } | null> {
     if (!token.value) return null
     syncing.value = true
+    syncState.value = 'connecting'
     syncError.value = ''
+    syncMessage.value = '正在连接 GitHub 验证权限并拉取 holdings.json…'
     try {
-      const res = await fetch(`${API_URL}?ref=${BRANCH}&t=${Date.now()}`, {
-        cache: 'no-store',
-        headers: {
-          Accept: 'application/vnd.github+json',
-          Authorization: `Bearer ${token.value}`,
-        },
-      })
-      if (!res.ok) throw new Error(parseGitHubError(res.status))
-      const body = await res.json()
+      const headers = {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${token.value}`,
+      }
+      const [fileRes, repoRes] = await Promise.all([
+        fetch(`${API_URL}?ref=${BRANCH}&t=${Date.now()}`, {
+          cache: 'no-store',
+          headers,
+          signal: AbortSignal.timeout(12000),
+        }),
+        fetch(`https://api.github.com/repos/${REPO}?t=${Date.now()}`, {
+          cache: 'no-store',
+          headers,
+          signal: AbortSignal.timeout(12000),
+        }),
+      ])
+      if (!fileRes.ok) throw new Error(parseGitHubError(fileRes.status))
+      const body = await fileRes.json()
       const parsed = JSON.parse(base64ToUtf8(body.content)) as HoldingsFile
       remoteSha.value = body.sha
       remoteHoldings.value = parsed
+
+      let canPush = true
+      if (repoRes.ok) {
+        const repoBody = await repoRes.json()
+        if (repoBody.permissions && repoBody.permissions.push === false) {
+          canPush = false
+        }
+      }
+      if (!canPush) {
+        syncState.value = 'error'
+        syncError.value = '已读到 holdings.json，但该 Token 缺少写入权限（请勾选本仓库的 Contents: Read and write）'
+        syncMessage.value = ''
+        return { sha: body.sha, data: parsed }
+      }
+      const nowTime = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+      syncState.value = 'connected'
+      syncMessage.value = `连接成功（${nowTime}）· 读写权限正常，已同步 ${parsed.asOf} 持仓`
       return { sha: body.sha, data: parsed }
     } catch (err) {
-      syncError.value = err instanceof Error ? err.message : '读取 GitHub holdings.json 失败'
+      syncState.value = 'error'
+      syncMessage.value = ''
+      syncError.value = formatNetworkError(err, '读取 GitHub holdings.json 失败')
       return null
     } finally {
       syncing.value = false
@@ -361,11 +407,13 @@ export function usePortfolio() {
 
   async function commitHoldings(payload: HoldingsFile, message: string): Promise<CommitResult | null> {
     if (!token.value) {
+      syncState.value = 'error'
       syncError.value = '请先在上方配置 GitHub Token 后再直接提交'
       return null
     }
     syncing.value = true
     syncError.value = ''
+    syncMessage.value = '正在提交更新到 GitHub backend/holdings.json…'
     try {
       const headRes = await fetch(`${API_URL}?ref=${BRANCH}&t=${Date.now()}`, {
         cache: 'no-store',
@@ -373,6 +421,7 @@ export function usePortfolio() {
           Accept: 'application/vnd.github+json',
           Authorization: `Bearer ${token.value}`,
         },
+        signal: AbortSignal.timeout(12000),
       })
       if (!headRes.ok) throw new Error(parseGitHubError(headRes.status))
       const headBody = await headRes.json()
@@ -392,6 +441,7 @@ export function usePortfolio() {
           sha,
           branch: BRANCH,
         }),
+        signal: AbortSignal.timeout(15000),
       })
       if (!putRes.ok) throw new Error(parseGitHubError(putRes.status))
       const putBody = await putRes.json()
@@ -404,9 +454,13 @@ export function usePortfolio() {
         at: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
       }
       lastCommit.value = result
+      syncState.value = 'connected'
+      syncMessage.value = `提交成功（${result.sha} · ${result.at}）· GitHub Actions 约 1 分钟后更新页面`
       return result
     } catch (err) {
-      syncError.value = err instanceof Error ? err.message : '提交 GitHub holdings.json 失败'
+      syncState.value = 'error'
+      syncMessage.value = ''
+      syncError.value = formatNetworkError(err, '提交 GitHub holdings.json 失败')
       return null
     } finally {
       syncing.value = false
@@ -418,6 +472,8 @@ export function usePortfolio() {
     hasToken,
     remoteHoldings,
     syncing,
+    syncState,
+    syncMessage,
     syncError,
     lastCommit,
     setToken,

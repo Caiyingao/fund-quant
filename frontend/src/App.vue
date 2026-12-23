@@ -15,6 +15,8 @@ const {
   hasToken,
   remoteHoldings,
   syncing,
+  syncState,
+  syncMessage,
   syncError,
   lastCommit,
   setToken,
@@ -103,6 +105,8 @@ function choose(code: string) {
       :has-token="hasToken"
       :remote-holdings="remoteHoldings"
       :syncing="syncing"
+      :sync-state="syncState"
+      :sync-message="syncMessage"
       :sync-error="syncError"
       :last-commit="lastCommit"
       @back="setPage('dashboard')"
@@ -118,7 +122,7 @@ function choose(code: string) {
           :rows="rows"
           :market="overview"
           :cash-pool="remoteHoldings?.cashPool ?? data.cashPool ?? 0"
-          :connected="hasToken"
+          :connected="syncState === 'connected'"
           @edit="setPage('holdings')"
         />
         <FundList :rows="rows" :code="chosen.fund.code" @select="choose" />
