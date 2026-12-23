@@ -7,7 +7,7 @@ export const colors = ['#147967','#ca812c','#7c87ad']
 interface Order { day:string; action:string; nav:number; cash:number; units:number }
 interface Result { gain:number; drawdown:number; orders:Order[]; curve:number[] }
 export interface Fund {
-  code:string; name:string; latest:string; forDay:string; stage:number; signal:string; change:number
+  code:string; name:string; latest:string; forDay:string; stage:number; locked:boolean; signal:string; change:number
   series:[string,number,number,number][]; runs:Record<Mode,Result>
 }
 export interface Snapshot {

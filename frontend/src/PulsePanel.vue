@@ -1,85 +1,73 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Activity } from '@lucide/vue'
-import type { Pulse, Snapshot } from './report'
+import { Clock3 } from '@lucide/vue'
+import type { Holding, Market } from './conditions'
 
-const props=defineProps<{pulse:Pulse;now:number;failed:boolean;selected?:string}>()
-defineEmits<{select:[code:string]}>()
-const dateTime=computed(()=>new Date(props.now+8*3600000).toISOString().slice(0,16))
-const isToday=computed(()=>props.pulse.day===dateTime.value.slice(0,10))
-const clock=computed(()=>dateTime.value.slice(11))
-const status=computed(()=>{
-  if(props.failed)return '读取失败'
-  if(!isToday.value)return '等待今日数据'
-  if(clock.value>='15:00')return '已收盘'
-  if(clock.value>='14:45' && props.pulse.session!=='尾盘')return '等待尾盘报告'
-  return props.pulse.session
+const props = defineProps<{rows:Holding[]; market:Market}>()
+const summary = computed(() => {
+  const rows = props.rows
+  const dates = new Set(rows.map(r => r.fund.latest))
+  const date = dates.size === 1 ? rows[0].fund.latest.slice(5).replace('-', '/') : '分日'
+  const add = rows.filter(r => r.streak === 5).length
+  const sell = rows.filter(r => r.risk === 'new').length
+  const weak = rows.filter(r => r.risk === 'ongoing').length
+  const title = sell ? sell + ' 只新触发卖出条件' : add ? add + ' 只加仓条件达标' : '暂无加仓或新卖出信号'
+  return {date, add, sell, weak, title}
 })
-function state(row:Snapshot){
-  if(!['盘中','尾盘'].includes(status.value))return {signal:'暂停',reason:status.value}
-  if(!row.expires || !row.asOf)return {signal:'暂停',reason:row.reason}
-  const stamp=Date.parse(row.asOf), end=Date.parse(row.expires)
-  if(!(stamp<=props.now && props.now<end && end-stamp<=600000))
-    return {signal:'暂停',reason:'快照已过期'}
-  return row
-}
-const active=computed(()=>props.pulse.funds.find(f=>f.code===props.selected))
+const timing = computed(() => {
+  const {live,status,current} = props.market
+  if (live.length) {
+    const end = live.map(r => r.expires!).sort()[0]
+    return live.length + ' 只有效 · 最早 ' + end.slice(11,19) + ' 到期'
+  }
+  if (current) return '点击基金查看暂停原因'
+  if (status === '尾盘') return '更新前仅看净值复盘'
+  if (status === '读取失败') return '请重试'
+  return '交易日 14:45 尾盘更新'
+})
 </script>
 
 <template>
-  <section class="panel pulse" aria-label="盘中模拟">
-    <div class="heading">
-      <Activity :size="20"/><h3>盘中模拟</h3>
-      <b>{{status}}</b>
-      <span>北京 {{pulse.generated.slice(0,16).replace('T',' ')}}</span>
+  <section class="summary" aria-label="持仓条件概览">
+    <svg viewBox="0 0 360 180" preserveAspectRatio="none" aria-hidden="true">
+      <path v-for="n in 24" :key="n" :d="'M90 210 C235 '+(195-n*5)+' 265 '+(260-n*9)+' 385 '+(12-n*3)"/>
+    </svg>
+    <div class="meta"><span>{{market.hasActive ? market.status+'模型 · ETF 估算' : summary.date+' 正式净值 · 持仓条件'}}</span><span class="status">{{market.status}}</span></div>
+    <h1>{{market.hasActive ? market.message : summary.title}}</h1>
+    <p v-if="market.hasActive" class="source">{{summary.date}} 正式净值 · 已持有时的条件</p>
+    <div class="totals">
+      <div><b class="mint">{{summary.add}}</b> 只<span>加仓达标</span></div>
+      <div><b :class="{peach:summary.sell}">{{summary.sell}}</b> 只<span>新触发卖出</span></div>
+      <div><b :class="{peach:summary.weak}">{{summary.weak}}</b> 只<span>持续偏弱</span></div>
     </div>
-    <div class="snapshots">
-      <button v-for="f in pulse.funds" :key="f.code" :aria-pressed="selected===f.code" @click="$emit('select',f.code)">
-        <span class="code">{{f.code}} · {{f.asOf?.slice(11,16)??'无快照'}}</span>
-        <strong>{{f.name}}</strong>
-        <b :class="{quiet:state(f).signal==='暂停'}">{{state(f).signal}}</b>
-        <span class="basis">{{state(f).reason}}</span>
-      </button>
-    </div>
-    <div v-if="active" class="metrics">
-      <strong>{{active.code}}</strong>
-      <span>拟合质量 {{active.quality}}</span>
-      <span>收盘误差 {{active.closeMAE?.toFixed(3)??'—'}}</span>
-      <span>尾盘误差 {{active.tailMAE?.toFixed(3)??'—'}}（{{active.history.length}} 次）</span>
-      <span v-if="active.pending.length">等待 {{active.pending.at(-1)}} 净值</span>
-      <span v-if="active.expires && state(active).signal!=='暂停'">有效至 {{active.expires.slice(11,19)}}</span>
-      <details v-if="active.history.length">
-        <summary>查看每日绝对误差</summary>
-        <div v-for="point in active.history.slice().reverse()" :key="point.day">{{point.day}}　{{point.error.toFixed(3)}} 个百分点</div>
-      </details>
-    </div>
-    <p class="caption">ETF 行情估算 · 误差单位为百分点 · 尾盘计划 14:45 更新。下方回测仅使用已公布净值，模拟仓位与个人持仓无关。</p>
   </section>
+  <div class="timing" :class="{live:market.live.length}">
+    <Clock3 :size="15"/>
+    <b>{{market.hasActive ? '行情有效期' : market.message}}</b>
+    <span>{{timing}}</span>
+  </div>
 </template>
 
 <style scoped>
-.pulse{padding:19px 22px;margin-bottom:20px}
-.heading{color:var(--teal);gap:8px;flex-wrap:wrap}
-.heading b{font-size:12px;border-radius:12px;background:#e7f2ea;padding:3px 10px}
-.snapshots{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px}
-.snapshots button{display:flex;flex-direction:column;gap:5px;text-align:left;border:1px solid var(--line);padding:12px;border-radius:10px}
-.snapshots button[aria-pressed=true]{background:#eef7f0;border-color:#74a99b}
-.snapshots button:hover{border-color:var(--teal)}
-.snapshots strong{font-size:14px;line-height:1.4;min-height:2.8em}
-.snapshots b{font-size:17px;color:var(--teal)}
-.snapshots .quiet,.basis,.metrics{color:var(--soft)}
-.basis{font-size:12px}
-.metrics{display:flex;flex-wrap:wrap;gap:4px 18px;margin:14px 0 6px;font-size:13px}
-.metrics strong,summary{color:var(--teal)}
-summary{cursor:pointer}
-@media(max-width:920px){.snapshots{grid-template-columns:repeat(3,minmax(0,1fr))}}
-@media(max-width:640px){
-  .pulse{padding:14px;margin-bottom:14px}
-  .snapshots{display:flex;flex-direction:column;gap:4px}
-  .snapshots button{display:grid;grid-template-columns:1fr auto;align-items:center;gap:2px 10px;padding:8px 10px}
-  .snapshots strong{grid-area:1/1;min-height:0;font-size:13px}
-  .snapshots b{grid-area:1/2;font-size:14px}
-  .snapshots .basis{text-align:right;max-width:135px}
-  .heading span{font-size:11px}
-}
+.summary{position:relative;isolation:isolate;overflow:hidden;padding:18px 21px 20px;color:#f8fffd;background:linear-gradient(110deg,#103d36 10%,#10574a 85%,#18725a)}
+.summary svg{position:absolute;inset:0;width:100%;height:100%;z-index:-1;fill:none;stroke:#a0eac6;stroke-width:.7;opacity:.21}
+.meta,.totals,.timing{display:flex;align-items:center}
+.meta,.totals{font-size:12px;color:#cee6dd}
+.meta{justify-content:space-between;letter-spacing:.3px}
+.status{display:flex;align-items:center;gap:6px;color:#e8fff2}
+.status::before{content:"";width:6px;height:6px;border-radius:50%;background:#b8ef99}
+h1{margin:9px 0 15px;font-weight:630;line-height:1.3;font-size:clamp(21px,5.7vw,26px);letter-spacing:-.4px}
+.source{font-size:12px;color:#cee6dd;margin-bottom:6px}
+.totals div{flex:1}
+.totals div+div{border-left:1px solid #ffffff35;padding-left:6%}
+.totals b{font:600 31px/1.08 'Avenir Next',sans-serif;color:white}
+.totals .mint{color:#b9f49f}
+.totals .peach{color:#ffd393}
+.totals span{display:block;margin-top:4px}
+.timing{flex-wrap:wrap;gap:5px;padding:12px 18px;color:#48665d;font-size:12px;background:#edf5f0;border-bottom:1px solid #e0eae4}
+.timing b{font-weight:550}
+.timing span{margin-left:auto}
+.live{color:#075548;background:#dbf6e3}
+.live b{font-size:14px;font-weight:650}
+@media(max-width:480px){.summary{padding:15px 17px 16px}.timing{padding:10px 13px}.totals b{font-size:28px}h1{margin:6px 0 12px}}
 </style>
