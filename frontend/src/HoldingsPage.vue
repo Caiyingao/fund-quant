@@ -452,8 +452,8 @@ const rowMap = computed(() => Object.fromEntries(props.rows.map(r => [r.fund.cod
             </small>
             <h2>{{ rowMap[fund.code]?.name ?? fund.name }}</h2>
           </div>
-          <span v-if="rowMap[fund.code]" class="badge" :class="'tone-' + rowMap[fund.code].tone">
-            {{ rowMap[fund.code].shortAction }}
+          <span v-if="rowMap[fund.code]" class="badge" :class="'v-' + rowMap[fund.code].verdict">
+            {{ rowMap[fund.code].verdictLabel }}
           </span>
         </div>
 

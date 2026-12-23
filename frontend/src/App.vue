@@ -114,15 +114,21 @@ function choose(code: string) {
 
     <div v-else-if="data && chosen" class="layout">
       <aside class="panel">
-        <PulsePanel :rows="rows" :market="overview" :connected="hasToken" @edit="setPage('holdings')" />
+        <PulsePanel
+          :rows="rows"
+          :market="overview"
+          :cash-pool="remoteHoldings?.cashPool ?? data.cashPool ?? 0"
+          :connected="hasToken"
+          @edit="setPage('holdings')"
+        />
         <FundList :rows="rows" :code="chosen.fund.code" @select="choose" />
       </aside>
       <div id="fund-detail" ref="detail" tabindex="-1">
         <FundDetail
           :row="chosen"
           :market="overview"
+          :cash-pool="remoteHoldings?.cashPool ?? data.cashPool ?? 0"
           :expired="expired(chosen.fund)"
-          :start="data.start"
           @edit="setPage('holdings')"
         />
       </div>

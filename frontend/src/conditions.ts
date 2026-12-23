@@ -404,6 +404,8 @@ export function market(pulse: Pulse | undefined, now: number, failed: boolean) {
 
 export type Market = ReturnType<typeof market>
 
+export type Verdict = 'buy' | 'hold' | 'sell' | 'pending'
+
 export interface DecisionRow {
   fund: Fund
   name: string
@@ -416,6 +418,11 @@ export interface DecisionRow {
   holdingLabel: string
   state: HoldingState
   isLossMode: boolean
+  /** Unified 4-class verdict for 1-second decision reading */
+  verdict: Verdict
+  verdictLabel: string
+  plainHint: string
+  sellSharesNow: number
   action: string
   shortAction: string
   tone: ActionTone
@@ -611,6 +618,10 @@ export function buildAllDecisions(
       holdingLabel,
       state,
       isLossMode,
+      verdict: 'hold' as Verdict,
+      verdictLabel: '不动',
+      plainHint: '',
+      sellSharesNow: 0,
       action,
       shortAction: shortActionLabel(action),
       tone,
@@ -690,6 +701,58 @@ export function buildAllDecisions(
       r.allocation.suggestedAmount = 0
     }
   })
+
+  // Finalize unified 4-class verdict (加仓 / 不动 / 减仓 / 待定) and plain 1-line hints
+  for (const r of rows) {
+    if (r.tone === 'pause') {
+      r.verdict = 'pending'
+      r.verdictLabel = '待定'
+      r.plainHint = '14:55 再刷新一次，或者今天不操作'
+    } else if (r.tone === 'buy' || r.tone === 'add') {
+      if (r.allocation.cappedByConcentration || (cashPool > 0 && r.allocation.suggestedAmount <= 0)) {
+        r.verdict = 'hold'
+        r.verdictLabel = '不动'
+        r.plainHint = r.allocation.cappedByConcentration
+          ? `成本占比已达 ${r.allocation.costSharePct}%（超 30% 上限），跳过补仓`
+          : '今日或近 20 日现金池额度已用完，今天暂不加仓'
+      } else {
+        r.verdict = 'buy'
+        r.verdictLabel = r.allocation.suggestedAmount > 0
+          ? `加仓 ¥${Math.round(r.allocation.suggestedAmount).toLocaleString('zh-CN')}`
+          : r.allocation.suggestedPct > 0
+            ? `加仓 ${r.allocation.suggestedPct}%`
+            : '加仓'
+        r.plainHint = r.allocation.suggestedAmount > 0
+          ? `${r.action}（优先级 #${r.allocation.priority} · 20日涨跌 ${pct(r.allocation.mom20Pct, 1)}）`
+          : `${r.action}（去持仓编辑填现金池余额可算出金额）`
+      }
+    } else if (r.tone === 'sell' || r.tone === 'reduce') {
+      const sellable = r.holding.freeShares + r.holding.fee05Shares
+      const sharesNow = r.tone === 'reduce'
+        ? Math.round((r.holding.freeShares > 0 ? Math.min(r.holding.freeShares, r.holding.shares * 0.5) : sellable * 0.5) * 100) / 100
+        : Math.round(sellable * 100) / 100
+      r.verdict = 'sell'
+      r.sellSharesNow = sharesNow
+      r.verdictLabel = `减仓 ${Math.round(sharesNow)} 份`
+      r.plainHint = r.holding.fee15Shares > 0
+        ? `${r.action} · 另有 ${r.holding.fee15Shares.toFixed(0)} 份满7天后再卖`
+        : `${r.action} · 扣费净利 +¥${r.holding.netProfit.toFixed(0)}`
+    } else {
+      r.verdict = 'hold'
+      r.verdictLabel = '不动'
+      if (r.state === 'LOSS' && r.nav <= r.fast) {
+        r.plainHint = `还差 ${pct(Math.max(0.1, r.fund.triggers.standMa20Pct), 1)} 站上 20 日线才会进入企稳区`
+      } else if (r.state === 'LOSS') {
+        r.plainHint = `${r.action}（连站 MA20 ${r.ma20Streak}/3 日）`
+      } else if (r.state === 'PENDING') {
+        r.plainHint = `刚回本（${pct(r.holding.netReturnPct ?? 0, 1)}），达 +10% 才开启利润保护`
+      } else if (r.state === 'ARMED') {
+        r.plainHint = `利润保护已开启（扣费净利 +¥${r.holding.netProfit.toFixed(0)}），继续持有`
+      } else {
+        r.plainHint = '尚未满足多头企稳入场条件'
+      }
+    }
+  }
 
   return rows
 }

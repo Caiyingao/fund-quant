@@ -7,6 +7,7 @@ import type { DecisionRow, Market } from './conditions'
 const props = defineProps<{
   rows: DecisionRow[]
   market: Market
+  cashPool: number
   connected: boolean
 }>()
 
@@ -24,20 +25,46 @@ const summary = computed(() => {
     ? rows.reduce((s, r) => s + (r.estDayProfit ?? 0), 0)
     : null
 
-  const buyCount = rows.filter(r => r.tone === 'buy' || r.tone === 'add').length
-  const waitCount = rows.filter(r => r.tone === 'wait' || r.tone === 'hold').length
-  const takeProfitCount = rows.filter(r => r.tone === 'sell' || r.tone === 'reduce').length
-  const checkCount = rows.filter(r => r.tone === 'pause').length
+  const buyRows = rows.filter(r => r.verdict === 'buy')
+  const sellRows = rows.filter(r => r.verdict === 'sell')
+  const pendingRows = rows.filter(r => r.verdict === 'pending')
+  const holdCount = rows.filter(r => r.verdict === 'hold').length
+  const totalBuyAmt = buyRows.reduce((s, r) => s + r.allocation.suggestedAmount, 0)
+  const totalSellShares = sellRows.reduce((s, r) => s + r.sellSharesNow, 0)
 
-  const headline = checkCount
-    ? `${checkCount} 只处于临界，需人工核对`
-    : takeProfitCount
-      ? `${takeProfitCount} 只触发盈利保护止盈`
-      : buyCount
-        ? `${buyCount} 只已企稳，可补仓拉低成本`
-        : '全部未企稳 · 躺平拿住严禁补仓'
+  const parts: string[] = []
+  if (sellRows.length) parts.push(`${sellRows.length} 只减仓`)
+  if (buyRows.length) parts.push(`${buyRows.length} 只加仓`)
+  if (pendingRows.length) parts.push(`${pendingRows.length} 只待定`)
 
-  return { date, totalAmount, totalCost, totalProfit, totalRet, estDayProfit, buyCount, waitCount, takeProfitCount, headline }
+  const core = parts.length ? parts.join(' · ') : '全部不动'
+  const st = props.market.status
+  const suffix = st === '已收盘' ? '（已过 15:00）' : st === '休市' ? '（今日休市）' : st === '尾盘' ? '（15:00 前有效）' : ''
+  const headline = `今天：${core}${suffix}`
+
+  const nextLook = st === '已收盘'
+    ? '明天 14:45 看尾盘估算'
+    : st === '休市'
+      ? '下个交易日 14:45 看尾盘估算'
+      : st === '尾盘'
+        ? (props.market.live.length ? '15:00 前可在支付宝按此执行' : '等待 14:45 尾盘刷新')
+        : '今天 14:45 看尾盘估算再决定'
+
+  return {
+    date,
+    totalAmount,
+    totalProfit,
+    totalRet,
+    estDayProfit,
+    buyCount: buyRows.length,
+    sellCount: sellRows.length,
+    pendingCount: pendingRows.length,
+    holdCount,
+    totalBuyAmt,
+    totalSellShares,
+    headline,
+    nextLook,
+  }
 })
 
 const timing = computed(() => {
@@ -46,20 +73,18 @@ const timing = computed(() => {
     const end = live.map(r => r.expires!).sort()[0]
     return `${live.length} 只估算有效 · 最早 ${end.slice(11, 19)} 到期`
   }
-  if (current) return '点开单只基金查看暂停原因与临界值'
-  if (status === '尾盘') return '14:45 尾盘报告更新前先看净值与企稳线'
-  if (status === '读取失败') return '请点击右上角刷新重试'
-  return '交易日 14:45 尾盘自动更新重仓+ETF 估算'
+  if (current) return '点开单只查看原因与临界线'
+  return summary.value.nextLook
 })
 </script>
 
 <template>
-  <section class="summary" aria-label="持仓与今日操作概览">
+  <section class="summary" aria-label="今日一句话结论与持仓概览">
     <svg viewBox="0 0 360 200" preserveAspectRatio="none" aria-hidden="true">
       <path v-for="n in 22" :key="n" :d="'M90 230 C235 ' + (210 - n * 5) + ' 265 ' + (270 - n * 9) + ' 385 ' + (12 - n * 3)" />
     </svg>
     <div class="meta">
-      <span>{{ market.hasActive ? market.status + '决策 · 重仓+ETF 估算' : summary.date + ' 净值 · 绝不割肉模式' }}</span>
+      <span>{{ market.hasActive ? market.status + '估算 · 重仓+ETF' : summary.date + ' 确认净值 · 绝不割肉' }}</span>
       <button class="edit-btn" @click="$emit('edit')">
         <SlidersHorizontal :size="13" />
         {{ connected ? '编辑持仓 · 已直连' : '编辑持仓' }}
@@ -67,10 +92,26 @@ const timing = computed(() => {
     </div>
 
     <h1>{{ summary.headline }}</h1>
+    <p class="next-look">{{ summary.nextLook }}</p>
+
+    <div class="totals">
+      <div>
+        <b :class="{ mint: summary.buyCount }">{{ summary.buyCount }}</b> 只
+        <span>加仓 · {{ cashPool > 0 ? money(summary.totalBuyAmt) : '未填现金池' }}</span>
+      </div>
+      <div>
+        <b>{{ summary.holdCount + summary.pendingCount }}</b> 只
+        <span>不动{{ summary.pendingCount ? `（含${summary.pendingCount}只待定）` : '' }}</span>
+      </div>
+      <div>
+        <b :class="{ peach: summary.sellCount }">{{ summary.sellCount }}</b> 只
+        <span>减仓{{ summary.totalSellShares > 0 ? ` · ${Math.round(summary.totalSellShares)}份` : '' }}</span>
+      </div>
+    </div>
 
     <div class="asset-bar">
       <div class="asset-main">
-        <span class="asset-label">当前持仓市值</span>
+        <span class="asset-label">持仓市值 / 现金池 {{ money(cashPool) }}</span>
         <strong>{{ money(summary.totalAmount) }}</strong>
       </div>
       <div class="asset-sub">
@@ -83,15 +124,10 @@ const timing = computed(() => {
     </div>
 
     <p v-if="summary.estDayProfit !== null" class="est-day">
-      盘中重仓+ETF 估算今日变动：<b :class="summary.estDayProfit >= 0 ? 'mint' : 'peach'">{{ signedMoney(summary.estDayProfit) }}</b>
+      盘中估算今日变动：<b :class="summary.estDayProfit >= 0 ? 'mint' : 'peach'">{{ signedMoney(summary.estDayProfit) }}</b>
     </p>
-
-    <div class="totals">
-      <div><b :class="{ mint: summary.buyCount }">{{ summary.buyCount }}</b> 只<span>企稳可补 / 买</span></div>
-      <div><b>{{ summary.waitCount }}</b> 只<span>躺平禁补 / 持有</span></div>
-      <div><b :class="{ peach: summary.takeProfitCount }">{{ summary.takeProfitCount }}</b> 只<span>盈利止盈保护</span></div>
-    </div>
   </section>
+
   <div class="timing" :class="{ live: market.live.length }">
     <Clock3 :size="15" />
     <b>{{ market.status }}</b>
@@ -104,7 +140,7 @@ const timing = computed(() => {
   position: relative;
   isolation: isolate;
   overflow: hidden;
-  padding: 18px 20px 18px;
+  padding: 18px 20px 16px;
   color: #f8fffd;
   background: linear-gradient(125deg, #0d3a33 8%, #105548 80%, #176f5a);
 }
@@ -135,34 +171,38 @@ const timing = computed(() => {
 }
 .edit-btn:hover { background: #ffffff30; }
 h1 {
-  margin: 10px 0 12px;
-  font-weight: 650;
+  margin: 10px 0 3px;
+  font-weight: 680;
   line-height: 1.28;
-  font-size: clamp(19px, 4.8vw, 23px);
+  font-size: clamp(20px, 5vw, 23px);
   letter-spacing: -.3px;
 }
-.asset-bar {
-  justify-content: space-between;
-  gap: 12px;
-  padding: 11px 13px;
-  border-radius: 12px;
-  background: #0726214d;
-  border: 1px solid #ffffff1c;
-  margin-bottom: 12px;
+.next-look {
+  font-size: 12.5px;
+  color: #bce4d6;
+  margin-bottom: 14px;
 }
-.asset-label { display: block; font-size: 11px; color: #b7dcd0; }
-.asset-main strong { font: 650 20px/1.25 'Avenir Next', sans-serif; color: #ffffff; }
-.asset-sub { text-align: right; }
-.asset-sub b { font: 600 15px/1.25 'Avenir Next', sans-serif; }
-.asset-sub small { margin-left: 4px; font-size: 12px; opacity: .92; }
-.est-day { font-size: 12px; color: #d3eee3; margin: -4px 0 10px; }
-.totals { font-size: 12px; color: #cee6dd; padding-top: 2px; }
+.totals { font-size: 12px; color: #cee6dd; margin-bottom: 13px; }
 .totals div { flex: 1; }
 .totals div + div { border-left: 1px solid #ffffff2e; padding-left: 5%; }
-.totals b { font: 600 26px/1.05 'Avenir Next', sans-serif; color: white; }
+.totals b { font: 650 26px/1.05 'Avenir Next', sans-serif; color: white; }
 .mint { color: #9cf5b0; }
 .peach { color: #ffd089; }
 .totals span { display: block; margin-top: 3px; font-size: 11.5px; }
+.asset-bar {
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 13px;
+  border-radius: 12px;
+  background: #0726214d;
+  border: 1px solid #ffffff1c;
+}
+.asset-label { display: block; font-size: 11px; color: #b7dcd0; }
+.asset-main strong { font: 650 18.5px/1.25 'Avenir Next', sans-serif; color: #ffffff; }
+.asset-sub { text-align: right; }
+.asset-sub b { font: 600 14.5px/1.25 'Avenir Next', sans-serif; }
+.asset-sub small { margin-left: 4px; font-size: 12px; opacity: .92; }
+.est-day { font-size: 12px; color: #d3eee3; margin-top: 8px; }
 .timing {
   flex-wrap: wrap;
   gap: 6px;
@@ -176,8 +216,8 @@ h1 {
 .timing span { margin-left: auto; }
 .live { color: #075548; background: #dbf6e3; }
 @media (max-width: 480px) {
-  .summary { padding: 15px 15px 16px; }
-  .asset-main strong { font-size: 18px; }
+  .summary { padding: 15px 15px 15px; }
+  .asset-main strong { font-size: 17px; }
   .totals b { font-size: 24px; }
   .timing { padding: 10px 13px; }
 }

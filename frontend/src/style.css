@@ -121,13 +121,11 @@ aside { position: sticky; top: 12px; }
 small, .caption, .heading span, footer { font-size: 12px; color: var(--soft); }
 .return { display: none; }
 
-/* Semantic Action Badges */
-.tone-sell { background: #ffe8e5; color: #b4281b; }
-.tone-reduce { background: #fff1db; color: #9c5304; }
-.tone-buy, .tone-add { background: #dff8ea; color: #056b4d; }
-.tone-hold { background: #e6f3f1; color: #0b6458; }
-.tone-wait { background: #eff3f2; color: #546a62; }
-.tone-pause { background: #f1eafc; color: #6738a8; }
+/* Unified 4-class verdict badges (加仓 / 不动 / 减仓 / 待定) */
+.v-buy { background: #dcf7e8; color: #056b4c; }
+.v-hold { background: #edf2f0; color: #4a6058; }
+.v-sell { background: #ffe7e4; color: #b4281b; }
+.v-pending { background: #fff3d6; color: #945800; }
 
 /* Detail Hero Decision Card */
 .decision-card {
@@ -135,13 +133,12 @@ small, .caption, .heading span, footer { font-size: 12px; color: var(--soft); }
   padding: 16px 18px;
   border-radius: 14px;
   border: 1px solid var(--line);
-  background: #f5f9f7;
+  background: #f6f9f7;
 }
-.card-sell { background: #fff5f4; border-color: #f6c7c1; }
-.card-reduce { background: #fff9ef; border-color: #f4d6a8; }
-.card-buy, .card-add { background: #eefcf4; border-color: #a9e5c6; }
-.card-hold { background: #eff8f6; border-color: #bfe0d8; }
-.card-pause { background: #f8f4ff; border-color: #d6c3f2; }
+.vcard-buy { background: #eefcf4; border-color: #a9e5c6; }
+.vcard-hold { background: #f5f8f7; border-color: #dce5e1; }
+.vcard-sell { background: #fff5f4; border-color: #f6c7c1; }
+.vcard-pending { background: #fffaf0; border-color: #f3d99d; }
 .decision-top {
   display: flex;
   justify-content: space-between;
@@ -155,7 +152,7 @@ small, .caption, .heading span, footer { font-size: 12px; color: var(--soft); }
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-weight: 600;
+  font-weight: 620;
   color: var(--ink);
 }
 .decision-time { font-size: 11.5px; }
@@ -167,18 +164,50 @@ small, .caption, .heading span, footer { font-size: 12px; color: var(--soft); }
   margin: 8px 0 6px;
 }
 .decision-title {
-  font-size: 24px;
-  font-weight: 700;
+  font-size: 26px;
+  font-weight: 720;
   letter-spacing: -.4px;
 }
-.card-sell .decision-title { color: #b4281b; }
-.card-reduce .decision-title { color: #9c5304; }
-.card-buy .decision-title, .card-add .decision-title { color: #056b4d; }
-.card-hold .decision-title { color: #0b6458; }
-.card-pause .decision-title { color: #6738a8; }
+.vcard-buy .decision-title { color: #056b4c; }
+.vcard-hold .decision-title { color: #364e46; }
+.vcard-sell .decision-title { color: #b4281b; }
+.vcard-pending .decision-title { color: #945800; }
+.sub-state {
+  font-size: 12px;
+  font-weight: 560;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #0000000a;
+  color: #4a6058;
+}
 .live-move { font-size: 14px; font-weight: 620; }
 .live-move small { font-size: 12px; color: var(--soft); font-weight: 400; }
-.decision-reason { font-size: 13.5px; color: #2b443d; line-height: 1.6; }
+.decision-reason { font-size: 14px; font-weight: 580; color: var(--ink); line-height: 1.55; }
+.decision-detail { font-size: 12.5px; color: #52675e; margin-top: 4px; line-height: 1.6; }
+.exec-strip {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: #dff5ea;
+  color: #065a44;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.exec-strip.sell { background: #ffe9e6; color: #9e2318; }
+.inline-link {
+  color: var(--teal);
+  font-weight: 650;
+  text-decoration: underline;
+}
+.tech-list {
+  margin: 8px 0 2px;
+  padding-left: 17px;
+  font-size: 12.5px;
+  color: #465d55;
+  line-height: 1.7;
+}
+.tech-list li + li { margin-top: 4px; }
+.tech-list b { color: var(--ink); font-weight: 600; }
 .alloc-note {
   margin-top: 7px;
   font-size: 12px;
