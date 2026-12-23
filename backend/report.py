@@ -157,7 +157,8 @@ def analyze(code, rows):
     series = [[str(x.date.date()), x.netvalue, round(x.MA20, 6), round(x.MA60, 6)]
               for x in p.itertuples() if str(x.date.date()) >= FIRST]
     return dict(name=fund.name, code=code, latest=last, forDay=day,
-                signal=signal, stage=strategy.stage, series=series, runs=runs,
+                signal=signal, stage=strategy.stage, locked=len(rows) < strategy.unlock,
+                series=series, runs=runs,
                 change=round((rows[-1][1]/rows[-2][1] - 1)*100, 2))
 
 

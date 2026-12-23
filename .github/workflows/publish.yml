@@ -4,8 +4,10 @@ on:
     branches: [main]
   workflow_dispatch:
   schedule:
-    # Beijing time 08:17 and 13:47 on weekdays, and 22:17 after NAV updates.
-    - cron: '17 0,14 * * 1-5'
+    # Beijing 08:17, 10:30, 13:47, 14:30 (preheat for 14:45), 22:30.
+    - cron: '17 0 * * 1-5'
+    - cron: '30 2,14 * * 1-5'
+    - cron: '30 6 * * 1-5'
     - cron: '47 5 * * 1-5'
 
 permissions:
@@ -18,7 +20,7 @@ concurrency:
 jobs:
   report:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -36,8 +38,21 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - run: npm ci && npm run build
+      - run: npm ci
         working-directory: frontend
+      - uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/fund-quant-tail.json
+          key: fund-tail-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fund-tail-v1-
+      - name: Estimate with fresh quotes and reconcile previous snapshots
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+        run: python backend/intraday.py
+      - run: npm run build
+        working-directory: frontend
+      - name: Export compact reminder payload
+        run: jq -c '.pulse' frontend/dist/report.json > frontend/dist/pulse.json
       - uses: actions/upload-pages-artifact@v5
         with:
           path: frontend/dist

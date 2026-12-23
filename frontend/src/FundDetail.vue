@@ -33,7 +33,7 @@ function download(){
         <h2><a :href="'https://fund.eastmoney.com/'+fund.code+'.html'" target="_blank" rel="noopener">{{fund.name}} <ArrowUpRight :size="18"/></a></h2>
         <div class="big">{{price(row[1])}} <b :class="fund.change>0?'up':'down'">{{pct(fund.change)}}</b></div>
       </div>
-      <div class="signal"><small>分批趋势 · {{fund.forDay}}</small>
+      <div class="signal"><small>净值回测 · {{fund.forDay}}</small>
         <strong>{{expired?'仅供复盘':fund.signal}}</strong>
         <span>模型已执行　{{['空仓','一档','两档'][fund.stage]}}</span>
       </div></div>
