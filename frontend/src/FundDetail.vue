@@ -51,6 +51,27 @@ const timingLabel = computed(() => {
   return props.expired ? '已过 15:00 仅复盘' : '今日 14:45 尾盘确认后 15:00 前下单'
 })
 
+const chartGuide = computed(() => {
+  const r = props.row
+  const navStr = price(r.nav)
+  const ma20Str = price(r.fast)
+  const ma60Str = price(r.slow)
+  const step1 = r.nav <= r.fast
+    ? `当前绿线（${navStr}）在橙线（${ma20Str}）下方，短期还没企稳（还差 ${pct(Math.max(0.1, fund.value.triggers.standMa20Pct), 1)}），所以不动；须绿线连站橙线上方 ≥3 日且橙线走平上翘，避开假反弹才给加仓。`
+    : `当前绿线（${navStr}）已在橙线（${ma20Str}）上方（连站 ${r.ma20Streak}/3 日），需同时满足连站 ≥3 日、橙线 5 日斜率向上且不脉冲追高（≤2σ20）才触发加仓。`
+  const step2 = r.fast <= r.slow
+    ? `当前橙线（${ma20Str}）低于蓝灰虚线（${ma60Str}），中期仍偏弱；未来橙线上穿蓝灰（金叉）且连站 5 日才算趋势彻底转强。等你回本且净利 ≥+10% 后，若再出现橙线连跌 2 日破蓝灰虚线，系统会提示减仓落袋。`
+    : `当前橙线（${ma20Str}）已高于蓝灰虚线（${ma60Str}），中期趋势偏多；将来回本且净利 ≥+10% 后，若橙线连续 2 日跌破蓝灰虚线，系统会提示落袋保护利润。`
+  const dev250 = fund.value.longMA.dev250
+  const dev100 = fund.value.longMA.dev100
+  const step3 = dev250 !== null
+    ? `当前绿线相对年线（MA250）偏离 ${pct(dev250, 1)}：${dev250 <= -15 ? '处于深跌低位区，更印证绝不在地板割肉，耐心等右侧企稳' : dev250 >= 15 ? '处于相对高位区，盈利后更要严格执行止盈保护' : '处于历史中位区，按 20/60 趋势节奏执行即可'}。`
+    : dev100 !== null
+      ? `当前绿线相对半年线（MA100）偏离 ${pct(dev100, 1)}，仅作高低位参考，不直接触发买卖。`
+      : '成立时间较短，暂以绿/橙/蓝灰三条线为主。'
+  return { step1, step2, step3 }
+})
+
 const chartKeys = computed(() => {
   const base = [
     { label: '单位净值 ' + price(props.row.nav), color: colors[0] },
@@ -244,7 +265,21 @@ const chartKeys = computed(() => {
         </span>
       </div>
       <FundChart :fund="fund" :period="period" :show-long-m-a="showLongMA" />
-      <div class="caption">实线为复权净值与 MA20，虚线为 MA60，点线为 MA100 / MA250 长期位置参考。</div>
+      <div class="caption">小技巧：日常看短期企稳可点右上角「60日」并关掉「MA100/250」，只看绿、橙、蓝灰三条线最直观。</div>
+
+      <section class="chart-guide" aria-label="走势图怎么看与操作建议">
+        <div class="guide-lines">
+          <span><i :style="{ background: colors[0] }" /><b>绿粗线</b> 每天净值</span>
+          <span><i :style="{ background: colors[1] }" /><b>橙实线(MA20)</b> 1个月均价·补仓企稳线</span>
+          <span><i :style="{ background: colors[2] }" /><b>蓝灰虚线(MA60)</b> 1季度均价·多空分界线</span>
+          <span><i style="background:#8a5a9e" /><i style="background:#c45b4d;margin-left:-3px" /><b>紫/红点线(MA100/250)</b> 半年/年线·只看高低位</span>
+        </div>
+        <ol class="guide-steps">
+          <li><strong>看绿线 vs 橙线（能不能补仓）：</strong>{{ chartGuide.step1 }}</li>
+          <li><strong>看橙线 vs 蓝灰虚线（大趋势与止盈）：</strong>{{ chartGuide.step2 }}</li>
+          <li><strong>看绿线 vs 紫/红点线（历史高低位）：</strong>{{ chartGuide.step3 }}</li>
+        </ol>
+      </section>
     </section>
   </article>
 </template>
