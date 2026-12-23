@@ -24,8 +24,8 @@ defineEmits<{ select: [code: string] }>()
       <span class="identity">
         <span class="title-row">
           <strong>{{ row.name }}</strong>
-          <em v-if="row.estMove !== null" class="est-chip" :class="row.estMove >= 0 ? 'up' : 'down'">
-            估 {{ pct(row.estMove, 2) }}
+          <em class="est-chip" :class="row.changePct > 0 ? 'up' : row.changePct < 0 ? 'down' : ''">
+            {{ row.changeLabel }} {{ pct(row.changePct, 2) }}
           </em>
         </span>
         <span class="holding-line">

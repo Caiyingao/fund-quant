@@ -433,6 +433,8 @@ export interface DecisionRow {
   isLiveDecision: boolean
   estMove: number | null
   estDayProfit: number | null
+  changeLabel: string
+  changePct: number
   confirmedAdvice: ActionAdvice
   triggerSummary: string
   ma20Hint: string
@@ -639,6 +641,8 @@ export function buildAllDecisions(
       isLiveDecision,
       estMove,
       estDayProfit,
+      changeLabel: estMove !== null ? '今估' : (fund.latest === marketState.day ? '今日' : fund.latest.slice(5).replace('-', '/')),
+      changePct: estMove !== null ? estMove : fund.change,
       confirmedAdvice,
       triggerSummary,
       ma20Hint,

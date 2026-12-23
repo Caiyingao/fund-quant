@@ -99,9 +99,9 @@ const chartKeys = computed(() => {
         <div class="decision-main">
           <strong class="decision-title">{{ row.verdictLabel }}</strong>
           <span class="sub-state">{{ row.action }}</span>
-          <span v-if="row.estMove !== null" class="live-move" :class="row.estMove >= 0 ? 'up' : 'down'">
-            估 {{ pct(row.estMove) }}
-            <small v-if="snapshot?.band">（±{{ snapshot.band.toFixed(2) }}%）</small>
+          <span class="live-move" :class="row.changePct > 0 ? 'up' : row.changePct < 0 ? 'down' : ''">
+            {{ row.changeLabel }} {{ pct(row.changePct) }}
+            <small v-if="row.estMove !== null && snapshot?.band">（±{{ snapshot.band.toFixed(2) }}%）</small>
           </span>
         </div>
 
