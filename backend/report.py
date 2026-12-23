@@ -36,10 +36,12 @@ def download(code):
     match = re.search(rb"Data_netWorthTrend\s*=\s*(\[.*?\]);", response.content, re.S)
     if not match or not re.search(rb'fS_code\s*=\s*"' + code.encode() + rb'"', response.content):
         raise ValueError(f"{code} 数据格式或代码不匹配")
+    # Five consecutive MA60 observations require four extra pre-roll sessions.
+    warmup = "2025-11-06" if code == "024481" else "2025-10-31"
     rows = []
     for point in json.loads(match[1]):
         day = datetime.fromtimestamp(point["x"] / 1000, TZ).date().isoformat()
-        if day < "2025-11-06":
+        if day < warmup:
             continue
         if point.get("unitMoney"):
             raise ValueError(f"{code} {day} 分红或折算需要重新处理")
