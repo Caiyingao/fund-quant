@@ -1,6 +1,6 @@
 node_modules/
 dist/
-public/report.json
+/frontend/public/report.json
 .env*
 *.sqlite*
 __pycache__/
