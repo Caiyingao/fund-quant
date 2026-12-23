@@ -4,10 +4,10 @@ on:
     branches: [main]
   workflow_dispatch:
   schedule:
-    # Beijing 08:17, 10:30, 13:47, 14:30 (preheat for 14:45), 22:30.
+    # Beijing 08:17, 10:30, 13:47, 14:20 (preheat for 14:45), 22:30.
     - cron: '17 0 * * 1-5'
     - cron: '30 2,14 * * 1-5'
-    - cron: '30 6 * * 1-5'
+    - cron: '20 6 * * 1-5'
     - cron: '47 5 * * 1-5'
 
 permissions:
@@ -20,7 +20,7 @@ concurrency:
 jobs:
   report:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
         with:

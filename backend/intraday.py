@@ -186,9 +186,9 @@ def publish():
         prices = dict(zip(BASKET, pool.map(history, BASKET)))
     models = {f["code"]: fit(f, prices) for f in funds}
     now = datetime.now(TZ)
-    if os.getenv("SCHEDULE") == "30 6 * * 1-5" and now.date().isoformat() in opendate:
+    if os.getenv("SCHEDULE") == "20 6 * * 1-5" and now.date().isoformat() in opendate:
         delay = (now.replace(hour=14, minute=45, second=0, microsecond=0) - now).total_seconds()
-        if 0 < delay <= 900:
+        if 0 < delay <= 25 * 60:
             time.sleep(delay)
     ticks = quotes()
     now = datetime.now(TZ)
