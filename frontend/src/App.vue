@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, useTemplateRef } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, useTemplateRef } from 'vue'
 import { ArrowDown, BookOpen, RefreshCw, SlidersHorizontal, LayoutDashboard, X } from '@lucide/vue'
 import { useReport } from './report'
 import { usePortfolio } from './portfolio'
@@ -8,6 +8,9 @@ import PulsePanel from './PulsePanel.vue'
 import FundList from './FundList.vue'
 import FundDetail from './FundDetail.vue'
 import HoldingsPage from './HoldingsPage.vue'
+import { observe } from './portfolioRisk'
+
+const ResearchPage = defineAsyncComponent(() => import('./ResearchPage.vue'))
 
 const { data, now, current, select, expired, loading, error, refresh } = useReport()
 const { remote, version, reading, saving, readError, saveError, checkedAt, authorized, authorize, sync, save } = usePortfolio()
@@ -20,11 +23,21 @@ const chosen = computed(() => rows.value.find(row => row.fund.code === current.v
 const guide = useTemplateRef<HTMLDialogElement>('guide')
 const detail = useTemplateRef<HTMLElement>('detail')
 
-const page = ref<'dashboard' | 'holdings'>(window.location.hash === '#holdings' ? 'holdings' : 'dashboard')
+type Page = 'dashboard' | 'holdings' | 'research'
+const route = (): Page => window.location.hash === '#holdings' ? 'holdings'
+  : window.location.hash === '#research' ? 'research' : 'dashboard'
+const page = ref<Page>(route())
+const observation = computed(() => {
+  const report = data.value
+  const book = remote.value
+  if (!report || !book || readError.value || error.value) return null
+  const amounts = report.funds.map(f => book.funds[f.code].lots.reduce((s, l) => s + l.shares, 0) * f.series.at(-1)![1])
+  return observe(report.funds, report.pulse?.funds ?? [], amounts)
+})
 
-function setPage(target: 'dashboard' | 'holdings') {
+function setPage(target: Page) {
   page.value = target
-  const nextHash = target === 'holdings' ? '#holdings' : ''
+  const nextHash = target === 'dashboard' ? '' : '#' + target
   if (window.location.hash !== nextHash) {
     history.replaceState(null, '', nextHash || window.location.pathname + window.location.search)
   }
@@ -32,7 +45,7 @@ function setPage(target: 'dashboard' | 'holdings') {
 }
 
 function onHashChange() {
-  page.value = window.location.hash === '#holdings' ? 'holdings' : 'dashboard'
+  page.value = route()
 }
 
 const pullThreshold = 76
@@ -178,6 +191,9 @@ function choose(code: string) {
       :checked-at="checkedAt"
     />
 
+    <ResearchPage v-else-if="page === 'research'" :observation="observation"
+      :funds="data?.funds ?? []" @back="setPage('dashboard')" />
+
     <div v-else-if="data && chosen" class="layout">
       <aside class="panel">
         <PulsePanel
@@ -186,6 +202,11 @@ function choose(code: string) {
           :cash-pool="holdings?.cashPool ?? 0"
           @edit="setPage('holdings')"
         />
+        <button class="study-link" @click="setPage('research')">
+          <b>组合研究</b>
+          <span v-if="observation">{{ observation.day.slice(5) }} · {{ observation.regime }}</span>
+          <span>六策略回测 ›</span>
+        </button>
         <FundList :rows="rows" :code="chosen.fund.code" @select="choose" />
       </aside>
       <div id="fund-detail" ref="detail" tabindex="-1">
@@ -227,6 +248,9 @@ function choose(code: string) {
 </template>
 
 <style scoped>
+.study-link { display: flex; width: 100%; align-items: center; gap: 8px; padding: 12px 14px; background: #ecf6ef; font-size: 13px; }
+.study-link span { font-size: 12px; color: var(--soft); }
+.study-link span:last-child { margin-left: auto; color: var(--teal); font-weight: 600; }
 :global(html) { overscroll-behavior-y: none; }
 .pull-notice {
   position: fixed;

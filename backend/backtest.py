@@ -26,6 +26,8 @@ def collect():
 
 
 def replay_input(nav, quarters, prices, volumes):
+    if set(nav) != set(FUNDS):
+        raise ValueError("回测仅允许原五只基金")
     paths = {}
     days = None
     for code, (rows, full) in nav.items():
@@ -40,8 +42,11 @@ def replay_input(nav, quarters, prices, volumes):
             prefix = f["series"][:i+1]
             risk = risk_layers(code, prefix, quarters, prices, volumes)
             vol = compute_volatility(full[:by_day[row[0]]+1], past_vols)
+            sector = risk["sector"] or {}
             history_rows.append(dict(episodeId=compute_episode_state(prefix)[0], volatility=vol,
-                                     flags=risk["flags"], block=risk["block"]))
+                                     flags=risk["flags"], block=risk["block"],
+                                     broad=[b["below"] if b else None for b in risk["broad"]],
+                                     hot=(sector.get("crowding") or {}).get("hot")))
         paths[code] = dict(series=f["series"], history=history_rows)
     return paths
 
@@ -50,6 +55,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("snapshot", type=Path, help="Local cache path outside the repository")
     parser.add_argument("--fetch-only", action="store_true")
+    parser.add_argument("--summary", action="store_true", help="Also refresh the dated UI comparison")
     args = parser.parse_args()
     if not args.snapshot.exists():
         with redirect_stdout(sys.stderr):
@@ -61,5 +67,10 @@ if __name__ == "__main__":
     if not args.fetch_only:
         with redirect_stdout(sys.stderr):
             paths = replay_input(**data)
-        subprocess.run(["node", "backend/replay.mjs"], cwd=ROOT, check=True, text=True,
-                       input=json.dumps(paths, allow_nan=False))
+        run = subprocess.run(["node", "backend/replay.mjs"], cwd=ROOT, check=True, text=True,
+                             input=json.dumps(paths, allow_nan=False), stdout=subprocess.PIPE)
+        if args.summary:
+            comparison = json.loads(run.stdout)["comparison"]
+            (ROOT / "frontend/src/research.json").write_text(
+                json.dumps(comparison, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf8")
+        sys.stdout.write(run.stdout)

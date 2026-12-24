@@ -41,6 +41,19 @@ def sector_proxy(code, series, prices):
     return best, round(best_corr, 2) if best else None
 
 
+def crowding(symbol, day, prices, volumes):
+    """Five-day ETF volume percentile vs. 60 preceding windows, dated at close."""
+    bars, vol = prices.get(symbol, {}), volumes.get(symbol, {})
+    days = sorted(d for d in bars if d <= day)[-65:]
+    if len(days) != 65 or days[-1] != day or not all(vol.get(d, 0) > 0 for d in days):
+        return None
+    daily = [vol[d] for d in days]
+    rolling = [sum(daily[i:i + 5]) for i in range(61)]
+    rank = sum(x < rolling[-1] for x in rolling[:-1]) / 60
+    hot = rank >= 0.90 and bars[day] / bars[days[-21]] >= 1.1
+    return dict(volumeRank=round(100 * rank, 1), hot=hot)
+
+
 def risk_layers(code, series, quarters, prices, volumes):
     day = series[-1][0]
     dates = [r[0] for r in series[-21:]]
@@ -57,6 +70,8 @@ def risk_layers(code, series, quarters, prices, volumes):
     market = all(b["below"] for b in broad) if all(broad) else None
     proxy, corr = sector_proxy(code, series, prices)
     sector = trend(proxy) if proxy else None
+    if sector:
+        sector["crowding"] = crowding(proxy, day, prices, volumes)
     known = {k: available(v, day) for k, v in quarters.items()}
     q = known.get(code)
     stocks = []

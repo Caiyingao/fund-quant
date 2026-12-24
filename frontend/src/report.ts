@@ -124,7 +124,7 @@ interface Trend {
 export interface RiskLayers {
   day: string
   broad: (Trend | null)[]
-  sector: Trend | null
+  sector: (Trend & { crowding?: { volumeRank: number; hot: boolean } | null }) | null
   correlation: number | null
   quarter: string | null
   proxy: string | null
