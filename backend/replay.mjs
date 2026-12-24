@@ -6,7 +6,7 @@ import { brake, validation } from './adaptive.mjs'
 import assert from 'node:assert/strict'
 import { codes, compare, constantExposure, modes, rebalance, statistics, targets } from './strategies.mjs'
 
-const { paths, dates, start: boundary, middle } = JSON.parse(readFileSync(0, 'utf8'))
+const { paths, dates, start: boundary, middle, multipliers } = JSON.parse(readFileSync(0, 'utf8'))
 assert.deepEqual(Object.keys(paths).sort(), [...codes].sort(), '只允许五只指定基金')
 const cents = n => Math.round(n * 100) / 100
 const last = dates.length - 1
@@ -87,7 +87,19 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
     peak = Math.max(peak, value)
     drawdown = Math.min(drawdown, (value / peak - 1) * 100)
     if (i === end || mode === 'hold') continue
-    if (dynamic) {
+    if (mode === 'fixedDca' || mode === 'indexDca') {
+      if ((i - start) % 20) continue
+      const amount = 10000 / Math.ceil((end - start) / 20) / codes.length
+      const planned = rows.map(r => amount * (mode === 'indexDca' ? multipliers[day][r.fund.code] : 1))
+      const ratio = Math.min(1, portfolio.cashPool / planned.reduce((a, b) => a + b, 0))
+      rows.forEach((r, j) => {
+        const allowed = Math.floor(planned[j] * ratio * 100) / 100
+        if (allowed >= 10) {
+          r.verdict = 'buy'
+          r.allocation.suggestedAmount = allowed
+        }
+      })
+    } else if (dynamic) {
       let urgent = false
       if (mode === 'adaptive') {
         const dd = 100 * (value / Math.max(...curve.slice(-21)) - 1)
@@ -137,13 +149,13 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
         // Feed confirmed advice to the same allocator. No simulated intraday ticks.
         Object.assign(row, row.confirmedAdvice, { isLiveDecision: true })
         const { flags, block } = history(code, i)
-        const veto = mode === 'layers' ? block : mode === 'base' ? false : flags[mode]
+        const veto = mode === 'layers' ? block : mode === 'base' || mode === 'blendDca' ? false : flags[mode]
         if (h.shares > 0 && row.dcaTier && veto) {
           row.dcaTier = null
           row.tone = 'hold'
         }
       }
-      allocateDecisions(rows, portfolio, day)
+      allocateDecisions(rows, portfolio, day, mode === 'blendDca' ? multipliers[day] : undefined)
     }
     for (const r of rows) {
       const code = r.fund.code
@@ -235,6 +247,24 @@ result.sensitivity = [0, 0.25].map(loss => {
   return { loss, wins, ties, worse, betterDrawdown, worseDrawdown }
 })
 result.comparison = compare(simulate, first, split, last, dates, nav)
+// Same 40k opening positions + 10k reserve. All unspent cash and sale proceeds stay in NAV.
+const dcaStart = dates.findIndex((d, i) => i >= first && multipliers[d])
+assert(dcaStart >= first && last - dcaStart >= 60, 'MA500 benchmark history insufficient')
+for (const d of dates.slice(dcaStart)) {
+  assert(codes.every(c => [0.5, 0.7, 1, 1.2, 1.5, 2].includes(multipliers[d]?.[c])), 'Missing MA500 session ' + d)
+}
+function dcaRun(start, end) {
+  const results = ['fixedDca', 'indexDca', 'base', 'blendDca'].map(mode => {
+    const { gain, drawdown, exposure, orders, sells, value } = simulate(mode, start, end)
+    const spent = cents(orders.reduce((s, o) => s + (o.side === 'sell' ? 0 : o.amount), 0))
+    assert(spent <= 10000.1 && orders.every(o => o.fill > o.day))
+    return { mode, gain, drawdown, exposure, spent, sells, value }
+  })
+  return { start: dates[start], end: dates[end], sessions: end - start, results }
+}
+const dcaBlocks = []
+for (let i = dcaStart; i + 60 <= last; i += 60) dcaBlocks.push(dcaRun(i, i + 60))
+result.comparison.dca = { ...dcaRun(dcaStart, last), blocks: dcaBlocks }
 result.comparison.validation = validation(simulate, dates, begin, last)
 // Isolated comparison. Both variants start with the same historical loss and settlement rules.
 function compareRecovery(start, end, options = {}) {

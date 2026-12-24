@@ -147,6 +147,7 @@ export interface RiskLayers {
 
 export interface Snapshot {
   lastAdvice?: { at: string; verdict: 'hold' | 'buy' | 'sell' }
+  closeEstimate?: { day: string; move: number }
   lastEstimate?: { asOf: string; move: number; latest: string }
   sectorClose?: { symbol: string; move: number; at: string }
   risk?: RiskLayers
@@ -209,7 +210,14 @@ export interface SignalReview {
     verdict: 'hold' | 'buy' | 'sell' | 'pending' }[]
 }
 
+export interface Ma500 {
+  day: string
+  levels: Record<string, { name: string; close: number; ma: number; gap: number; multiple: number }>
+  matches: Record<string, { symbol: string; correlation: number; multiple: number }>
+}
+
 export interface Report {
+  ma500?: Ma500 | null
   review?: SignalReview
   start: string
   generated: string

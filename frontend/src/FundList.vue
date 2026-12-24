@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ChevronRight } from '@lucide/vue'
-import { money, pct } from './report'
+import { money, pct, signedMoney } from './report'
 import type { DecisionRow } from './conditions'
 
 defineProps<{ rows: DecisionRow[]; code: string }>()
@@ -37,6 +37,11 @@ defineEmits<{ select: [code: string] }>()
             <span v-if="row.holding.breakevenPct > 0" class="be-tag">回本需+{{ row.holding.breakevenPct.toFixed(0) }}%</span>
           </template>
           <template v-else>{{ row.holdingLabel }}</template>
+        </span>
+        <span v-if="row.dayView" class="day-pnl">
+          {{ row.dayView.source === '正式净值' ? '今日变动' : '预计盈亏' }}
+          <b :class="row.dayView.profit >= 0 ? 'up' : 'down'">{{ signedMoney(row.dayView.profit) }}</b>
+          <span v-if="row.dayView.source !== '正式净值'">预计市值 {{ money(row.dayView.amount) }}</span>
         </span>
         <span class="plain-hint">{{ row.guide?.hint ?? row.plainHint }}</span>
         <span v-if="row.guide?.previous" class="plain-hint history">{{ row.guide.previous }}（仅复盘）</span>
@@ -113,6 +118,7 @@ defineEmits<{ select: [code: string] }>()
   font-size: 12px;
   color: #4f645c;
 }
+.day-pnl { display: flex; flex-wrap: wrap; gap: 2px 5px; margin-top: 4px; font-size: 11px; color: #466259; }
 .holding-line b { font-weight: 620; }
 .be-tag {
   font-size: 10.5px;

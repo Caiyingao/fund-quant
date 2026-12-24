@@ -12,12 +12,13 @@ import {
   ChevronDown,
   AlertTriangle,
 } from '@lucide/vue'
-import { type Evidence, colors, price, pct, money, signedMoney } from './report'
+import { type Evidence, type Ma500, colors, price, pct, money, signedMoney } from './report'
 import type { DecisionRow, Market } from './conditions'
 import FundChart from './FundChart.vue'
 import RiskPanel from './RiskPanel.vue'
 
 const props = defineProps<{
+  ma500?: Ma500 | null
   evidence?: Evidence
   row: DecisionRow
   market: Market
@@ -28,6 +29,7 @@ defineEmits<{ edit: [] }>()
 
 const fund = computed(() => props.row.fund)
 const snapshot = computed(() => props.row.snapshot)
+const match = computed(() => props.ma500?.matches[fund.value.code])
 const period = shallowRef(120)
 const showLongMA = shallowRef(true)
 const simAddAmount = ref('2000')
@@ -203,6 +205,9 @@ const chartKeys = computed(() => {
           </span>
         </div>
 
+        <p v-if="row.dayView?.source === '收盘估算'" class="decision-detail">
+          今日预计盈亏 {{ signedMoney(row.dayView.profit) }}，预计市值 {{ money(row.dayView.amount) }}。按已确认份额和收盘行情估算，模型质量{{ snapshot?.quality }}，不作为交易信号。
+        </p>
         <p class="decision-reason">{{ row.guide?.hint ?? row.plainHint }}</p>
         <p v-if="row.guide?.previous" class="decision-detail">{{ row.guide.previous }}（仅供复盘）</p>
         <p v-if="!row.guide && row.reason !== row.plainHint" class="decision-detail">{{ row.reason }}</p>
@@ -210,6 +215,9 @@ const chartKeys = computed(() => {
           参考 ETF {{ snapshot.sectorClose.symbol.slice(2) }} 收盘 {{ pct(snapshot.sectorClose.move) }}，基金涨跌以正式净值为准。
         </p>
 
+        <p v-if="ma500 && match" class="decision-detail">
+          {{ ma500.day.slice(5) }} 定投研究 · {{ ma500.levels[match.symbol].name }} 相对 MA500 {{ pct(ma500.levels[match.symbol].gap) }}，模拟 {{ match.multiple }} 倍。未计入操作建议。
+        </p>
         <details v-if="evidence" class="proof">
           <summary>判断置信度 · {{ evidence.level }} · 相似走势 {{ evidence.count }} 段</summary>
           <p v-if="evidence.median !== null">截至 {{ fund.latest }}，相似走势后 10 个交易日的涨跌中位数为 {{ pct(evidence.median) }}，其中 {{ evidence.positive }} 段上涨。</p>

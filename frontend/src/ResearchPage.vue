@@ -2,11 +2,13 @@
 import { computed, useTemplateRef } from 'vue'
 import { shortNames } from './conditions'
 import type { observe } from './portfolioRisk'
-import { money, pct, type Fund, type SignalReview } from './report'
+import { money, pct, type Fund, type Ma500, type SignalReview } from './report'
+import Ma500Panel from './Ma500Panel.vue'
+import type { DecisionRow } from './conditions'
 import ForwardReview from './ForwardReview.vue'
 import StrategyStudy from './StrategyStudy.vue'
 
-const props = defineProps<{ observation: ReturnType<typeof observe>; funds: Fund[]; review?: SignalReview }>()
+const props = defineProps<{ rows: DecisionRow[]; ma500?: Ma500 | null; observation: ReturnType<typeof observe>; funds: Fund[]; review?: SignalReview }>()
 defineEmits<{ back: [] }>()
 const comparison = useTemplateRef<HTMLElement>('comparison')
 const metrics = computed(() => props.observation?.long)
@@ -18,7 +20,7 @@ const number = (n: number | null, percent = false) => n === null ? '—' :
   <div class="research">
     <div class="heading">
       <h2>五基组合研究</h2>
-      <button class="jump" @click="comparison?.scrollIntoView({ block: 'start' })">看回测 ↓</button>
+      <button class="jump" @click="comparison?.scrollIntoView({ block: 'start' })">MA500 ↓</button>
       <button @click="$emit('back')">回首页 ↑</button>
     </div>
     <div class="columns">
@@ -80,7 +82,10 @@ const number = (n: number | null, percent = false) => n === null ? '—' :
       <p v-else class="panel body">等待核实五只基金的同日净值和 GitHub 持仓。下方历史研究独立于个人账户。</p>
       <ForwardReview :funds="funds" :review="review" />
       </div>
-      <div ref="comparison"><StrategyStudy /></div>
+      <div ref="comparison">
+        <Ma500Panel :reference="ma500" :rows="rows" />
+        <StrategyStudy />
+      </div>
     </div>
   </div>
 </template>

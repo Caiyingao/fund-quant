@@ -77,3 +77,16 @@ for (const period of [recovery.full, recovery.stress, ...recovery.folds]) {
   }
 }
 console.log('Verified isolated staged recovery and delayed settlement stress')
+
+const dca = study.dca
+assert(dca.start >= study.full.start && dca.end === study.full.end)
+assert.equal(dca.blocks.length, Math.floor(dca.sessions / 60))
+for (const period of [dca, ...dca.blocks]) {
+  assert.deepEqual(period.results.map(r => r.mode), ['fixedDca', 'indexDca', 'base', 'blendDca'])
+  assert(period.results.slice(0, 2).every(r => !r.sells))
+  for (const row of period.results) {
+    assert(row.spent >= 0 && row.spent <= 10000.1 && Math.abs(row.value / 500 - 100 - row.gain) < 0.006)
+    assert(row.drawdown <= 0 && row.drawdown >= -100 && row.exposure >= 0 && row.exposure <= 100)
+  }
+}
+console.log('Verified four MA500 comparisons and equal starting capital')

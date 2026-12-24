@@ -3,7 +3,8 @@ from copy import deepcopy
 from datetime import datetime, timedelta
 import json
 import numpy as np
-from intraday import BASKET, FACTORS, FUNDS, TZ, PUBLIC, assess, local_tail, pack_model
+from ma500 import INDEXES, multiplier, reference, opendate
+from intraday import BASKET, FACTORS, FUNDS, TZ, PUBLIC, assess, closing_ticks, local_tail, pack_model
 
 report = json.loads((PUBLIC / "report.json").read_text())
 day = "2026-12-24"
@@ -44,3 +45,22 @@ except ValueError as exc:
 else:
     raise AssertionError("Expired local snapshot")
 print("Verified independent tail parity, stale data, NAV mismatch and cutoff")
+
+after = now.replace(hour=17)
+bars = {s: {previous: 1.0, day: 1.02} for s in ticks}
+assert not closing_ticks(bars, ticks, previous, now, after)
+closed = closing_ticks(bars, ticks, previous, after, after)
+item, live = assess(report["funds"][-1], model, bars, closed, after, "已收盘")
+assert item["closeEstimate"] == {"day": day, "move": 2.0}
+assert live is None and item["signal"] == "暂停" and item["estMove"] is None and "expires" not in item
+assert [multiplier(g) for g in (-31, -30, -20, -10, 10, 20, 21)] == [2, 1.5, 1.2, 1, 1, 0.7, 0.5]
+dates = opendate[opendate.index(day)-499:opendate.index(day)+1]
+fixtures = {s: {d: 1000 + i for i, d in enumerate(dates)} for s in INDEXES}
+navs = {"024481": fixtures["sz399006"]}
+sample = reference(day, fixtures, navs)
+assert sample["levels"]["sz399006"]["ma"] == 1249.5
+fixtures["sz399006"]["2099-01-01"] = 999999
+assert reference(day, fixtures, navs) == sample
+del fixtures["sh000905"][dates[0]]
+assert reference(day, fixtures, navs) is None
+print("Verified close-only marks, MA500 thresholds, required history and no look-ahead")

@@ -14,6 +14,7 @@ import numpy as np
 import requests
 from xalpha.cons import opendate
 
+from ma500 import INDEXES, reference
 from risk import PROXIES, risk_layers
 from report import FUNDS, ROOT, TZ, parse_iso_date
 
@@ -173,6 +174,24 @@ def _history_eastmoney(symbol, client, limit, volumes):
     if volumes is not None:
         volumes[symbol] = volume
     return prices
+
+
+def benchmark_history(symbol, extended=False):
+    result = history(symbol, limit=600)
+    if not extended or not result:
+        return result
+    # The provider caps a single page at 600 sessions.
+    for host in ("web.ifzq.gtimg.cn/appstock/app/fqkline", "proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline"):
+        try:
+            rsp = requests.get(f"https://{host}/get", headers=HEADERS, timeout=10,
+                               params={"param": f"{symbol},day,,{min(result)},600,qfq"})
+            rsp.raise_for_status()
+            older = _parse_qq_bars(symbol, rsp.json(), None)
+            if min(older) < min(result):
+                return {**older, **result}
+        except (requests.RequestException, ValueError, KeyError, IndexError, TypeError):
+            continue
+    return result
 
 
 def history(symbol, session=None, limit=160, volumes=None):
@@ -367,6 +386,23 @@ def fit(fund, prices, quarters, tail_errors):
     )
 
 
+def closing_ticks(prices, ticks, previous, fetched_at, now):
+    # Never use an in-progress daily bar, a previous close, or a delayed pre-close tick.
+    day = now.date().isoformat()
+    result = {}
+    for symbol, bars in prices.items():
+        close = now.replace(hour=16 if symbol.startswith("hk") else 15, minute=0, second=0, microsecond=0)
+        if now < close:
+            continue
+        tick = ticks.get(symbol)
+        if tick and close <= tick[0] <= min(now, close + timedelta(minutes=15)):
+            result[symbol] = tick
+        elif (fetched_at >= close + timedelta(minutes=5) and day in bars and previous in bars
+              and 0.4 < bars[day] / bars[previous] < 2):
+            result[symbol] = (close, (bars[day] / bars[previous] - 1) * 100, bars[previous])
+    return result
+
+
 def assess(fund, model, prices, ticks, now, session):
     code = fund["code"]
     item = dict(
@@ -386,7 +422,8 @@ def assess(fund, model, prices, ticks, now, session):
     beta = model["beta"]
     diagnostics = model["diagnostics"]
     item.update(diagnostics)
-    if session not in ("盘中", "尾盘"):
+    closing = session == "已收盘"
+    if session not in ("盘中", "尾盘", "已收盘"):
         item["reason"] = session
         return item, None
     if fund["forDay"] != now.date().isoformat():
@@ -397,7 +434,7 @@ def assess(fund, model, prices, ticks, now, session):
         return item, None
     etf_oldest = min(ticks[s][0] for s in symbols)
     item["asOf"] = etf_oldest.isoformat(timespec="seconds")
-    if any(not 0 <= (now - ticks[s][0]).total_seconds() <= 180 for s in symbols):
+    if not closing and any(not 0 <= (now - ticks[s][0]).total_seconds() <= 180 for s in symbols):
         item["reason"] = "行情时间异常或滞后超过 3 分钟"
         return item, None
     if any(abs(prices[s][fund["latest"]] / ticks[s][2] - 1) > 0.005 for s in symbols):
@@ -413,7 +450,7 @@ def assess(fund, model, prices, ticks, now, session):
             if not tk:
                 continue
             age = (now - tk[0]).total_seconds()
-            if tk[0].date() == now.date() and 0 <= age <= 180:
+            if tk[0].date() == now.date() and (closing or 0 <= age <= 180):
                 r_sum += w * tk[1]
                 w_sum += w
                 fresh_stamps.append(tk[0])
@@ -430,6 +467,11 @@ def assess(fund, model, prices, ticks, now, session):
     move = float(beta @ features)
     if not math.isfinite(move) or abs(move) > 20:
         item["reason"] = "估算异常"
+        return item, None
+    if closing:
+        item["closeEstimate"] = dict(day=now.date().isoformat(), move=round(move, 2))
+        item["reason"] = "收盘估算仅供参考"
+        item.pop("asOf", None)
         return item, None
     item["estMove"] = round(move, 2)
     end = (15, 0) if session == "尾盘" else ((11, 30) if now.hour < 12 else (14, 45))
@@ -544,9 +586,17 @@ def publish():
         {sym for qs in quarters_map.values() for q in qs for sym, _ in q["holdings"]} - set(BASKET)
     )
     all_symbols = list(BASKET) + stock_symbols
+    fetched_at = datetime.now(TZ)
     volumes = {}
     with ThreadPoolExecutor(max_workers=3) as pool:
         prices = dict(zip(all_symbols, pool.map(lambda sym: history(sym, volumes=volumes), all_symbols)))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        indexes = dict(zip(INDEXES, pool.map(benchmark_history, INDEXES)))
+    last = min(f["latest"] for f in funds)
+    report["ma500"] = reference(last, indexes, {
+        f["code"]: {row[0]: row[1] for row in f["series"]} for f in funds
+    })
 
     models = {}
     for f in funds:
@@ -564,6 +614,8 @@ def publish():
     now = datetime.now(TZ)
     day = now.date().isoformat()
     session = window(now)
+    if session == "已收盘":
+        ticks = closing_ticks(prices, ticks, opendate[opendate.index(day) - 1], fetched_at, now)
     result = []
     for f in funds:
         code = f["code"]

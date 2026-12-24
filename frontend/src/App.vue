@@ -212,7 +212,7 @@ function choose(code: string) {
       :checked-at="checkedAt"
     />
 
-    <ResearchPage v-else-if="page === 'research'" :observation="observation" :review="data?.review"
+    <ResearchPage v-else-if="page === 'research'" :observation="observation" :rows="rows" :ma500="data?.ma500" :review="data?.review"
       :funds="data?.funds ?? []" @back="setPage('dashboard')" />
 
     <div v-else-if="data && chosen" class="layout">
@@ -226,13 +226,14 @@ function choose(code: string) {
         <button class="study-link" @click="setPage('research')">
           <b>组合研究</b>
           <span v-if="observation">{{ observation.day.slice(5) }} · {{ observation.regime }}</span>
-          <span>九策略回测 ›</span>
+          <span>MA500 · 回测 ›</span>
         </button>
         <FundList :rows="rows" :code="chosen.fund.code" @select="choose" />
       </aside>
       <div id="fund-detail" ref="detail" tabindex="-1">
         <FundDetail
           :row="chosen"
+          :ma500="data.ma500"
           :evidence="data.review?.evidence?.[chosen.fund.code]"
           :market="overview"
           :expired="expired(chosen.fund)"

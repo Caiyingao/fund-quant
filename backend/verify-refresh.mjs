@@ -19,6 +19,7 @@ assert.equal(reportInterval(at('14:50')), 30000)
 for (const f of funds) f.forDay = day
 Object.assign(pulse, { day, session: '盘中', generated: stamp('11:15') })
 for (const s of pulse.funds) {
+  delete s.closeEstimate
   delete s.lastAdvice
   delete s.lastEstimate
   Object.assign(s, { asOf: stamp('11:15'), expires: stamp('11:25'), signal: '估算有效',
@@ -52,7 +53,28 @@ assert.deepEqual(rememberEstimates(report, saved), saved)
 assert(decide('12:05').every(r => r.changePct === 1.23 && r.plainHint.includes('午休')))
 paused(decide('12:05'))
 assert(market(pulse, at('12:05') + 86400000, false).rows.every(r => !r.live && !r.reference))
-for (const f of funds) f.latest = day
+Object.assign(pulse, { session: '已收盘', generated: stamp('15:20') })
+for (const s of pulse.funds) s.closeEstimate = { day, move: -2.5 }
+const cache = rememberEstimates(report, saved)
+for (const s of pulse.funds) delete s.closeEstimate
+rememberEstimates(report, cache)
+const closing = decide('17:05')
+paused(closing)
+assert(closing.every(r => r.changePct === -2.5 && r.changeLabel === '今日收盘估算'))
+for (const r of closing.filter(r => r.holding.shares > 0)) {
+  assert.equal(r.dayView.source, '收盘估算')
+  assert.equal(r.dayView.profit, Math.round(r.holding.amount * -2.5) / 100)
+  assert.equal(r.dayView.amount, Math.round((r.holding.amount + r.dayView.profit) * 100) / 100)
+}
+assert(buildAllDecisions(funds, market(pulse, at('17:05') + 86400000, false), portfolio).every(r => !r.dayView))
+for (const f of funds) {
+  f.latest = day
+  f.forDay = '2099-12-31'
+  f.series.at(-1)[0] = day
+}
+assert(decide('22:30').filter(r => r.holding.shares > 0).every(r =>
+  r.dayView?.source === '正式净值' && r.dayView.amount === r.holding.amount))
+for (const s of pulse.funds) delete s.closeEstimate
 assert(decide('15:30').every(r => r.changePct === r.fund.change && r.changeLabel === '今日净值'))
 const archived = rememberEstimates(report, saved)
 assert(Object.values(archived).every(v => !v.asOf && v.advice))

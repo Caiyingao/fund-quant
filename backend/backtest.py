@@ -9,7 +9,8 @@ from pathlib import Path
 import subprocess
 import sys
 
-from intraday import BASKET, fetch_top10_quarters, history
+from ma500 import INDEXES, reference
+from intraday import benchmark_history, BASKET, fetch_top10_quarters, history
 from report import FUNDS, FIRST, ROOT, PublicFund, opendate, download, compute_volatility, compute_episode_state
 from risk import risk_layers
 
@@ -35,7 +36,7 @@ def anniversary(end, years):
         return day.replace(year=day.year - years, day=28).isoformat()
 
 
-def replay_input(nav, quarters, prices, volumes):
+def replay_input(nav, quarters, prices, volumes, indexes):
     if set(nav) != set(FUNDS):
         raise ValueError("回测仅允许原五只基金")
     ends = {full[-1][0] for _, full in nav.values()}
@@ -76,12 +77,22 @@ def replay_input(nav, quarters, prices, volumes):
                                      hot=(sector.get("crowding") or {}).get("hot")))
         paths[code] = dict(series=series[40:], history=history_rows, prior=series[:40],
                            eligible=max(earliest, FIRST) if code == "024481" else earliest)
-    return dict(paths=paths, dates=window[warmup:], start=calendar[0], middle=anniversary(end, 1))
+    navs = {code: {row[0]: row[2] for row in full} for code, (_, full) in nav.items()}
+    multipliers = {}
+    for day in window[warmup:]:
+        if day < paths["024481"]["eligible"]:
+            continue
+        snapshot = reference(day, indexes, navs)
+        if snapshot and len(snapshot["matches"]) == len(FUNDS):
+            multipliers[day] = {code: x["multiple"] for code, x in snapshot["matches"].items()}
+    return dict(paths=paths, dates=window[warmup:], start=calendar[0],
+                middle=anniversary(end, 1), multipliers=multipliers)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("snapshot", type=Path, help="Local cache path outside the repository")
+    parser.add_argument("--indexes", type=Path, help="Optional offline two-index daily histories")
     parser.add_argument("--fetch-only", action="store_true")
     parser.add_argument("--summary", action="store_true", help="Also refresh the dated UI comparison")
     args = parser.parse_args()
@@ -94,7 +105,12 @@ if __name__ == "__main__":
         data = json.loads(args.snapshot.read_text(encoding="utf8"))
     if not args.fetch_only:
         with redirect_stdout(sys.stderr):
-            paths = replay_input(**data)
+            if args.indexes:
+                indexes = json.loads(args.indexes.read_text(encoding="utf8"))
+            else:
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    indexes = dict(zip(INDEXES, pool.map(lambda s: benchmark_history(s, True), INDEXES)))
+            paths = replay_input(**data, indexes=indexes)
         run = subprocess.run(["node", "backend/replay.mjs"], cwd=ROOT, check=True, text=True,
                              input=json.dumps(paths, allow_nan=False), stdout=subprocess.PIPE)
         if args.summary:

@@ -20,9 +20,13 @@ const summary = computed(() => {
   const totalCost = rows.reduce((s, r) => s + r.holding.cost, 0)
   const totalProfit = totalAmount - totalCost
   const totalRet = totalCost > 0 ? (totalAmount / totalCost - 1) * 100 : null
-  const estDayProfit = rows.some(r => r.holding.shares > 0) && rows.every(r => !r.holding.shares || r.estDayProfit !== null)
-    ? rows.reduce((s, r) => s + (r.estDayProfit ?? 0), 0)
-    : null
+  const invested = rows.filter(r => r.holding.shares > 0)
+  const marked = invested.filter(r => r.dayView)
+  const complete = invested.length > 0 && marked.length === invested.length
+  const estDayProfit = complete ? marked.reduce((s, r) => s + r.dayView!.profit, 0) : null
+  const markedAmount = marked.reduce((s, r) => s + r.dayView!.amount, 0)
+  const closed = marked.some(r => r.dayView?.source === '收盘估算')
+  const estimated = marked.some(r => r.dayView?.source !== '正式净值')
 
   const buyRows = rows.filter(r => r.verdict === 'buy')
   const sellRows = rows.filter(r => r.verdict === 'sell')
@@ -48,7 +52,8 @@ const summary = computed(() => {
     : `今天：${core}${suffix}`
   const nextLook = onlyReference
     ? st === '读取失败' ? '刷新失败，以下按上次正式净值参考'
-    : st === '已收盘' && date !== props.market.day ? '收盘后先看上次净值，今晚净值公布后再更新'
+    : closed ? '今日涨跌按收盘行情估算，持仓建议仍按正式净值'
+    : st === '已收盘' && date !== props.market.day ? '参考最近净值，正式净值公布后再更新'
     : st === '已收盘' || st === '休市' ? '按正式净值复盘，下个交易日再核对行情'
     : props.market.live.length && props.market.bookStatus ? props.market.bookStatus + '，先按正式净值参考'
     : '按正式净值观察，等盘中行情确认后再操作'
@@ -60,7 +65,7 @@ const summary = computed(() => {
     totalAmount,
     totalProfit,
     totalRet,
-    estDayProfit,
+    estDayProfit, markedAmount, estimated, closed, covered: marked.length, held: invested.length,
     buyCount: buyRows.length,
     sellCount: sellRows.length,
     referenceCount: references.length,
@@ -79,6 +84,7 @@ const timing = computed(() => {
     return `${live.length} 只估算有效 · 最早 ${end.slice(11, 19)} 到期`
   }
   if (props.rows.every(r => r.fund.latest === props.market.day)) return '已切换到正式净值'
+  if (summary.value.closed) return '收盘估算仅供参考，待正式净值确认'
   if (props.rows.some(r => r.snapshot?.reference)) return '上次估算仅供查看，不能用于操作'
   if (current) return '点开单只查看原因与临界线'
   return '点开基金查看加仓门槛和减仓条件'
@@ -136,8 +142,10 @@ const timing = computed(() => {
     </div>
 
     <p v-if="summary.estDayProfit !== null" class="est-day">
-      盘中估算今日变动：<b :class="summary.estDayProfit >= 0 ? 'mint' : 'peach'">{{ signedMoney(summary.estDayProfit) }}</b>
+      {{ summary.estimated ? '今日预计盈亏' : '今日持仓变动' }} <b :class="summary.estDayProfit >= 0 ? 'mint' : 'peach'">{{ signedMoney(summary.estDayProfit) }}</b>
+      <span v-if="summary.estimated">预计市值 {{ money(summary.markedAmount) }}</span>
     </p>
+    <p v-else-if="summary.covered" class="est-day">今日数据已覆盖 {{ summary.covered }}/{{ summary.held }} 只持仓，暂不合计</p>
   </section>
 
   <div class="timing" :class="{ live: market.live.length }">
@@ -214,7 +222,7 @@ h1 {
 .asset-sub { text-align: right; }
 .asset-sub b { font: 600 14.5px/1.25 'Avenir Next', sans-serif; }
 .asset-sub small { margin-left: 4px; font-size: 12px; opacity: .92; }
-.est-day { font-size: 12px; color: #d3eee3; margin-top: 8px; }
+.est-day { display: flex; flex-wrap: wrap; gap: 4px 8px; font-size: 12px; color: #d3eee3; margin-top: 8px; }
 .timing {
   flex-wrap: wrap;
   gap: 6px;

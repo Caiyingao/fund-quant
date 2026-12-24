@@ -165,7 +165,7 @@ function remind() {
   const { rows, tail, clock } = evaluate(report, book, now)
   const risk = observe(report.funds, report.pulse.funds, rows.map(r => r.holding.amount))
   const defense = defenseReview(report.funds)
-  const result = { source, scorecard: report.review?.horizons, latestReview: report.review?.daily?.[0], beijing: stamp(now), session: clock.status, tail, generated: report.pulse.generated,
+  const result = { source, ma500: report.ma500, scorecard: report.review?.horizons, latestReview: report.review?.daily?.[0], beijing: stamp(now), session: clock.status, tail, generated: report.pulse.generated,
     cash: book.cashPool, observation: risk && { day: risk.day, regime: risk.regime,
       concentration: risk.concentration, downDays: risk.downDays, worstTogether: risk.worstTogether,
       breadth: risk.short.breadth, corr20: risk.short.correlation, corr60: risk.long.correlation,
@@ -173,7 +173,7 @@ function remind() {
       basketState: defense ? classify(defense.now) : null, defense: defense?.now, similarCount: defense?.matches.length },
     funds: rows.map(r => {
       const h = r.holding, s = r.snapshot
-      return { code: r.fund.code, evidence: report.review?.evidence?.[r.fund.code], reference: r.guide,
+      return { code: r.fund.code, evidence: report.review?.evidence?.[r.fund.code], reference: r.guide, dayView: r.dayView,
         latest: r.fund.latest, forDay: r.fund.forDay, verdict: r.verdict,
         label: r.verdictLabel, reason: r.reason, hint: r.plainHint, state: r.state, amount: h.amount,
         netReturnPct: h.netReturnPct, breakevenPct: h.breakevenPct, buy: r.allocation.suggestedAmount,
@@ -212,7 +212,14 @@ export function rememberEstimates(report, previous, now = Date.parse(report.puls
         row.lastEstimate = { asOf: old.asOf, move: old.move, latest: fund.latest }
       }
     }
-    if (row.lastEstimate || row.lastAdvice) saved[fund.code] = { ...row.lastEstimate, advice: row.lastAdvice }
+    if (pulse.session === '已收盘' && fund.forDay === pulse.day && row.latest === fund.latest &&
+        !row.closeEstimate && old?.close?.day === pulse.day && old.latest === fund.latest &&
+        Number.isFinite(old.close.move) && Math.abs(old.close.move) <= 20) {
+      row.closeEstimate = old.close
+    }
+    if (row.lastEstimate || row.lastAdvice || row.closeEstimate) {
+      saved[fund.code] = { ...row.lastEstimate, latest: fund.latest, advice: row.lastAdvice, close: row.closeEstimate }
+    }
   }
   return saved
 }
@@ -229,7 +236,7 @@ function publish() {
   }
   const history = existsSync(cache) ? JSON.parse(readFileSync(cache, 'utf8')) : older?.review?.records ?? []
   const previous = existsSync(estimates) ? JSON.parse(readFileSync(estimates, 'utf8'))
-    : Object.fromEntries((older?.pulse?.funds ?? []).map(f => [f.code, { ...f.lastEstimate, advice: f.lastAdvice }]))
+    : Object.fromEntries((older?.pulse?.funds ?? []).map(f => [f.code, { ...f.lastEstimate, latest: f.latest, advice: f.lastAdvice, close: f.closeEstimate }]))
   writeFileSync(estimates, JSON.stringify(rememberEstimates(report, previous, Date.now())))
   report.review = reconcile(report, history, Date.now())
   writeFileSync(cache, JSON.stringify(report.review.records))
