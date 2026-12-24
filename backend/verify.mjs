@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { reconcile, evaluate } from './audit.mjs'
 import { codes } from './strategies.mjs'
-import { defensePath, defenseReview } from '../frontend/src/defense.ts'
+import { allocation, brake } from './adaptive.mjs'
+import { classify, defensePath, defenseReview } from '../frontend/src/defense.ts'
 
 const report = JSON.parse(readFileSync(new URL('../frontend/public/report.json', import.meta.url)))
 const { funds, pulse } = report
@@ -51,3 +52,26 @@ const { matches } = defenseReview(funds)
 assert(matches.every((x, i) => x.offset + 20 < path.length &&
   matches.slice(0, i).every(y => Math.abs(x.offset - y.offset) >= 20)))
 console.log('Verified first snapshot, expiry, budget, code whitelist, delayed scoring and causal states')
+
+assert.deepEqual(closed.byFund.map(r => r.actions), [1, 1, 0, 0, 0])
+assert.equal(closed.byFund.reduce((s, r) => s + r.correct, 0), closed.horizons[1].positive)
+assert.equal(reconcile(report, [...ledger, ...ledger], Date.parse(time('15:00'))).count, 5)
+assert.equal(reconcile(report, shortLedger, Date.parse(time('15:00'))).byFund[0].actions, 0)
+const soft = { shock: 0, breadth: 3, ret5: 1, dd: -1, rebound: 0, strong: 0 }
+assert.equal(classify(soft), '震荡')
+assert.equal(classify({ ...soft, ret5: -10 }), '急跌')
+assert.equal(classify({ ...soft, breadth: 1, ret5: -1 }), '下行')
+assert.equal(classify({ ...soft, strong: 3 }), '上行')
+assert.equal(brake(1, -7, soft), 0.5)
+assert.equal(brake(0.5, -12, soft), 0.25)
+assert.equal(brake(0.25, 0, soft), 0.25)
+assert.equal(brake(0.25, -4, { ...soft, rebound: 3 }), 0.5)
+assert.equal(brake(0.5, -4, { ...soft, strong: 5 }), 1)
+const prices = funds.map(f => ({ ...f, series: [['2026-01-01', 2, 1, 1]] }))
+const data = funds.map(f => ({ volatility: f.volatility, flags: [false, false, false], hot: false }))
+const allowed = () => allocation(prices, data, { score: 4, volatility: 0.3 }, { ...soft, rebound: 3 })
+assert(allowed().every(t => t.buy))
+data[0].hot = null
+data[1].flags[2] = null
+assert.deepEqual(allowed().map(t => t.buy), [false, false, true, true, true])
+console.log('Verified per-fund evaluation, deduplication, missing inputs and risk recovery')

@@ -205,7 +205,7 @@ function choose(code: string) {
         <button class="study-link" @click="setPage('research')">
           <b>组合研究</b>
           <span v-if="observation">{{ observation.day.slice(5) }} · {{ observation.regime }}</span>
-          <span>八策略回测 ›</span>
+          <span>九策略回测 ›</span>
         </button>
         <FundList :rows="rows" :code="chosen.fund.code" @select="choose" />
       </aside>

@@ -53,3 +53,12 @@ export function defenseReview(funds: History[]) {
   }
   return { now, matches }
 }
+
+// Experimental classification of the fund basket at the confirmed close.
+type Phase = ReturnType<typeof defensePath>[number]
+export function classify(phase: Phase) {
+  if (phase.shock >= 2 || phase.ret5 <= -10) return '急跌'
+  if (phase.breadth <= 2 && (phase.ret5 < 0 || phase.dd <= -5)) return '下行'
+  if (phase.strong >= 3) return '上行'
+  return '震荡'
+}

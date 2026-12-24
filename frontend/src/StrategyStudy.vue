@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue'
 import study from './research.json'
+import ValidationPanel from './ValidationPanel.vue'
 import { pct, money } from './report'
 import { shortNames } from './conditions'
 
@@ -18,6 +19,7 @@ const strategies = [
   ['综合策略', '按市场环境及波动率设总预算，在可参与基金内按 20 日涨跌排序，板块或重仓偏弱时降低对应权重。'],
   ['低频综合', '沿用综合策略，固定每 20 个交易日检查一次，控制反复交易。'],
   ['分批防守', '组合同步回撤时逐步降低仓位，企稳后分两级恢复。仅模拟，不代替首页建议。'],
+  ['动态风控', '上行时更看重涨幅，走弱时更看重低波动。账户回撤触发分级减仓，反弹持续后逐步恢复。只模拟。'],
 ]
 // The first release has no post-cutoff NAV yet. Later dated builds include this interval.
 const forward = study.forward as typeof study.full | null
@@ -38,7 +40,7 @@ const rolling = computed(() => study.rolling[focus.value])
 
 <template>
   <section class="panel study">
-    <div class="title"><h3>八策略回测</h3><span>仅模拟 · 不参与实盘</span></div>
+    <div class="title"><h3>九策略回测</h3><span>仅模拟 · 不参与实盘</span></div>
     <div class="tabs">
       <button :aria-pressed="longView" @click="longView = true">近两年 · {{ years.full.observations }} 日</button>
       <button :aria-pressed="!longView" @click="longView = false">五基同期 · {{ study.observations }} 日</button>
@@ -62,6 +64,7 @@ const rolling = computed(() => study.rolling[focus.value])
       <b :class="r.gain > 0 ? 'up' : 'down'">{{ pct(r.gain) }}</b>
       <span>{{ pct(r.drawdown) }}</span><span>{{ r.exposure.toFixed(1) }}%</span>
     </button>
+    <ValidationPanel :validation="study.validation" />
     <div class="focus">
       <b>{{ strategies[focus][0] }}</b>
       <p>{{ strategies[focus][1] }}</p>
@@ -76,7 +79,7 @@ const rolling = computed(() => study.rolling[focus.value])
         <p>独立起算的前一年收益 {{ pct(years.early.results[focus].gain) }}，后一年收益 {{ pct(years.late.results[focus].gain) }}。</p>
         <p v-if="focus">两年内取完整的 {{ blocks.length }} 段，每段 60 个交易日。{{ winning }} 段收益超过原规则，{{ safer }} 段回撤更小。</p>
       </template>
-      <p v-else-if="'matched' in current">若按相同平均仓位每天再平衡持有五基组合，收益 {{ pct(current.matched.gain) }}，最大回撤 {{ pct(current.matched.drawdown) }}。此为事后对照，未计再平衡成本。</p>
+      <p>按相同平均仓位，{{ longView ? '每日等权持有可参与基金' : '每日再平衡持有五基组合' }}，收益 {{ pct(current.matched.gain) }}，最大回撤 {{ pct(current.matched.drawdown) }}。此为事后对照，未计再平衡成本。</p>
       <details>
         <summary>{{ longView ? '两年内分段看收益和回撤' : '换个调仓日，结果有多大差别？' }}</summary>
         <template v-if="!longView">
@@ -118,7 +121,7 @@ const rolling = computed(() => study.rolling[focus.value])
     </details>
     <details>
       <summary>资金、费用和调仓假设</summary>
-      <p>按收盘信号、下一交易日净值成交。每只预留 8,000 元，余款留作现金。财通参与前，四只基金计算波动与趋势，强弱判断仍用相同只数门槛。其预留款不能用于其他基金。原规则每日评估，赎回款单独留存。低频综合每 20 个交易日评估，其他动态策略默认每 5 个交易日评估，赎回款在成交 2 个交易日后才能复用，未满 7 天的份额不卖。模拟可在亏损时减仓。</p>
+      <p>按收盘信号、下一交易日净值成交。每只预留 8,000 元，余款留作现金。财通参与前，四只基金计算波动与趋势，强弱判断仍用相同只数门槛。其预留款不能用于其他基金。原规则每日评估，赎回款单独留存。低频综合每 20 个交易日评估，动态风控遇急跌或风险升级可提前减仓，其他情况默认每 5 个交易日评估，赎回款在成交 2 个交易日后才能复用，未满 7 天的份额不卖。模拟可在亏损时减仓。</p>
       <p v-if="!longView">后段重新建账。满仓起步时每只 1 万元。复投场景让原规则也能复用到账资金。低频场景将动态策略调为每 20 个交易日评估。压力场景每笔多计 0.1% 成本，赎回款等待 4 个交易日。</p>
       <p>不重建主观定投、历史 14:45 估值或实际成交。区间随定期回测更新，历史收益不代表当前账户收益。</p>
     </details>

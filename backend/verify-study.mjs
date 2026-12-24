@@ -38,6 +38,29 @@ blocks.forEach((b, i) => {
 const four = codes.slice(1).map(code => ({ code, series: Array.from({ length: 21 }, (_, i) => [String(i), i + 1, 1, 1]) }))
 assert.equal(basket(four, [true, true], 20), null)
 assert.deepEqual(defensePath(four), [])
-assert(basket(four, [true, true], 20, undefined, 4))
+assert(Math.abs(basket(four, [true, true], 20, undefined, 4).correlation - 1) < 1e-8)
 assert.equal(defensePath(four, 4).length, 21)
-console.log('Verified two-year coverage, eight modes, interval boundaries and live five-fund checks')
+console.log('Verified two-year coverage, nine modes, interval boundaries and live five-fund checks')
+
+const { folds, continuous, stress } = study.validation
+assert.equal(folds.length, Math.floor((full.observations - 122) / 40))
+assert.equal(continuous.start, folds[0].start)
+assert.equal(continuous.end, folds.at(-1).end)
+assert.equal(continuous.remaining, full.observations - 122 - folds.length * 40)
+for (const [i, f] of folds.entries()) {
+  assert(f.train < f.freeze && f.freeze < f.start && f.start < f.end && f.end <= full.end)
+  if (i) assert.equal(folds[i - 1].end, f.start)
+  assert.deepEqual(f.scores.map(s => s.scale), [1, 0.75, 1.25])
+  assert.equal(f.scale, f.scores.reduce((a, b) => b.score > a.score ? b : a).scale)
+  if (f.scale === 1) assert.deepEqual(f.test, f.fixed)
+  for (const m of [f.test, f.fixed, f.base, f.hold]) {
+    assert(Number.isFinite(m.gain) && m.drawdown <= 0 && m.exposure >= 0 && m.exposure <= 100)
+  }
+}
+for (const s of stress) {
+  const mode = full.results.find(m => m.mode === s.mode)
+  assert.equal(s.normal.gain, mode.gain)
+  assert(s.worst >= -14.27 && s.worst <= s.p05 && s.p05 <= 0)
+  if (s.mode === 'hold') assert.deepEqual(s.costly, s.normal)
+}
+console.log('Verified training cutoffs, locked multipliers, consecutive test windows and stress bounds')

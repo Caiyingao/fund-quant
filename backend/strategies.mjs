@@ -1,9 +1,10 @@
 // Research orders only. Targets depend on information available at the signal close.
 import { basket } from '../frontend/src/portfolioRisk.ts'
+import { allocation } from './adaptive.mjs'
 import assert from 'node:assert/strict'
 
 export const codes = ['024481', '020900', '017470', '007491', '016874']
-export const modes = ['base', 'hold', 'trend', 'vol', 'crowd', 'mix', 'monthly', 'defense']
+export const modes = ['base', 'hold', 'trend', 'vol', 'crowd', 'mix', 'monthly', 'defense', 'adaptive']
 const mean = xs => xs.reduce((a, b) => a + b, 0) / xs.length
 const round = x => Math.round(x * 100) / 100
 
@@ -12,12 +13,13 @@ function trendWeight(fund) {
   return price < fast && fast < slow ? 0.04 : price >= fast && fast >= slow ? 0.2 : 0.12
 }
 
-export function targets(funds, history, stage, count = 5) {
+export function targets(funds, history, phase, count = 5) {
   assert(count === 4 || count === 5)
   assert.deepEqual(funds.map(f => f.code), count === 4 ? codes.slice(1) : codes)
   // Keep the fifth slot unallocated, including its share of the rank and volatility budgets.
   const env = basket(funds, history[0].broad, 20, undefined, count)
   if (!env) return null
+  const adaptive = allocation(funds, history, env, phase)
   const cap = Math.max(0.2, Math.min(1, 0.25 / env.volatility))
   const ranked = [...funds].sort((a, b) => b.mom20Pct - a.mom20Pct)
   return funds.map((f, j) => {
@@ -30,15 +32,16 @@ export function targets(funds, history, stage, count = 5) {
     const weak = flags[2] === true || penalty
     const mix = budget === null || flags.includes(null) || hot === null ? null
       : budget * (0.24 - 0.02 * rank) * (weak ? 0.5 : 1)
-    return { trend, vol: cap / 5, crowd, mix, monthly: mix, defense: stage / 500 }
+    return { trend, vol: cap / 5, crowd, mix, monthly: mix, defense: phase.stage / 500, adaptive: adaptive[j] }
   })
 }
 
-export function rebalance(rows, targets, mode, value, cash, i, entries) {
+export function rebalance(rows, targets, mode, value, cash, i, entries, scale = 1, brake = 1) {
   if (!targets) return
   const buys = []
   rows.forEach((r, j) => {
-    const target = targets[j][mode]
+    const signal = targets[j][mode]
+    const target = mode === 'adaptive' ? Math.min(0.24, signal.weight * scale * brake) : signal
     if (target === null) return
     assert(target >= 0 && target <= 0.24)
     const delta = target * value - r.holding.amount
@@ -46,6 +49,7 @@ export function rebalance(rows, targets, mode, value, cash, i, entries) {
     // Per review, move at most four percentage points per fund. Use signal NAV for share sizing.
     const amount = Math.min(Math.abs(delta), value * 0.04)
     if (delta > 0) {
+      if (mode === 'adaptive' && (!signal.buy || brake === 0.25)) return
       if (mode === 'defense' && (target < 0.1 || r.nav < r.fast)) return
       if (i >= entries[r.fund.code].unlock) buys.push({ r, amount })
     } else {
@@ -90,7 +94,7 @@ export function statistics(curve, exposures, orders, initial) {
 }
 
 // Diagnostic only. Fix daily exposure at the model's ex-post mean. No fees on this benchmark.
-function constantExposure(sleeve, exposure) {
+export function constantExposure(sleeve, exposure) {
   let value = 1, high = 1, worst = 0
   for (let i = 1; i < sleeve.length; i++) {
     value *= 1 + exposure / 100 * (sleeve[i] / sleeve[i - 1] - 1)

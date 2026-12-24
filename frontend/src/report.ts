@@ -182,6 +182,7 @@ export interface Pulse {
 }
 
 export interface SignalReview {
+  byFund?: { code: string; count: number; mae: number | null; outside: number; actions: number; correct: number }[]
   count: number
   days: number
   mae: number | null

@@ -1,9 +1,10 @@
 // Local close-based comparison. No browser, account, network calls or real orders.
 import { readFileSync } from 'node:fs'
 import { decisionInputs, allocateDecisions, calibrateLots, lotFeeRate } from './engine.mjs'
-import { defensePath } from '../frontend/src/defense.ts'
+import { classify, defensePath } from '../frontend/src/defense.ts'
+import { brake, validation } from './adaptive.mjs'
 import assert from 'node:assert/strict'
-import { codes, compare, modes, rebalance, statistics, targets } from './strategies.mjs'
+import { codes, compare, constantExposure, modes, rebalance, statistics, targets } from './strategies.mjs'
 
 const { paths, dates, start: boundary, middle } = JSON.parse(readFileSync(0, 'utf8'))
 assert.deepEqual(Object.keys(paths).sort(), [...codes].sort(), '只允许五只指定基金')
@@ -38,19 +39,19 @@ const model = fundsAt.map((funds, i) => {
   // The basket's 20-day volatility also needs pre-launch-window NAVs, never partial MAs for orders.
   const prices = funds.map(f => f.series.length >= 21 ? f
     : { ...f, series: [...paths[f.code].prior, ...f.series] })
-  const weights = targets(prices, funds.map(f => history(f.code, i)), phases[i].stage, i < common ? 4 : 5)
+  const weights = targets(prices, funds.map(f => history(f.code, i)), phases[i], i < common ? 4 : 5)
   assert(weights, '共同交易日或波动率预热不足')
   return weights
 })
 
-function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, reuse = false, interval = 5, invested = 8000, offset = 0 } = {}) {
-  const dynamic = ['trend', 'vol', 'crowd', 'mix', 'monthly', 'defense'].includes(mode)
+function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, reuse = false, interval = 5, invested = 8000, offset = 0, scale = 1, schedule, trace } = {}) {
+  const dynamic = ['trend', 'vol', 'crowd', 'mix', 'monthly', 'defense', 'adaptive'].includes(mode)
   const cadence = mode === 'monthly' ? 20 : interval
   const curve = [], exposures = [], settlements = []
   const portfolio = { funds: {}, cashPool: 50000 - codes.length * invested, poolDraws: [] }
   const orders = []
   let proceeds = 0, peak = 50000, drawdown = 0, value = peak, fees = 0
-  let reserved = 0
+  let reserved = 0, control = 1, blocked = 0, restored = 0
   const matureDate = new Date(Date.parse(dates[start]) - 31 * 86400000).toISOString().slice(0, 10)
   function seed(code, day, confirmDate) {
     const shares = invested === 10000 ? Math.floor(invested / nav(code, day) * 100) / 100 : cents(invested / nav(code, day))
@@ -82,12 +83,24 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
     assert(Number.isFinite(value) && value > 0 && portfolio.cashPool >= -0.001 && proceeds >= -0.001)
     curve.push(value)
     exposures.push(1 - (reserved + portfolio.cashPool + proceeds) / value)
+    if (trace) trace.push(exposures.at(-1))
     peak = Math.max(peak, value)
     drawdown = Math.min(drawdown, (value / peak - 1) * 100)
     if (i === end || mode === 'hold') continue
     if (dynamic) {
-      if (i - start < offset || (i - start - offset) % cadence !== 0) continue
-      rebalance(rows, model[i], mode, value, portfolio.cashPool, i, portfolio.funds)
+      let urgent = false
+      if (mode === 'adaptive') {
+        const dd = 100 * (value / Math.max(...curve.slice(-21)) - 1)
+        const next = brake(control, dd, phases[i])
+        urgent = next < control || next === 0.25 || classify(phases[i]) === '急跌'
+        if (next < control) blocked++
+        if (next > control) restored++
+        control = next
+      }
+      if (!urgent && (i - start < offset || (i - start - offset) % cadence !== 0)) continue
+      // Emergency reductions must never also reallocate cash into a stronger name.
+      rebalance(rows, model[i], mode, value, urgent ? 0 : portfolio.cashPool, i,
+        portfolio.funds, schedule ? schedule(i) : scale, control)
     } else {
       for (const row of rows) {
         const code = row.fund.code
@@ -145,7 +158,7 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
         const cost = cents(fee + amount * friction)
         fees += cost
         proceeds += amount - cost
-        // A mirrors the existing separate DCA pool. C–H may reinvest only settled proceeds.
+        // A mirrors the existing separate DCA pool. Dynamic strategies may reinvest only settled proceeds.
         if (dynamic || reuse) settlements.push({ available: fill + delay, amount: amount - cost })
         const remain = cents(h.shares - r.sellSharesNow)
         entry.lots = calibrateLots(entry.lots, confirm, remain, cents(h.cost * remain / h.shares))
@@ -162,6 +175,7 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
     adds: adds.length, negative10: mature.filter(t => t.forward10 < 0).length, mature: mature.length,
     sells: orders.filter(o => o.side === 'sell').length, opens: orders.filter(o => o.side === 'open').length,
     fees: cents(fees), cash: cents(portfolio.cashPool), unallocated: cents(proceeds + reserved),
+    ...(mode === 'adaptive' ? { blocked, restored } : {}),
     ...statistics(curve, exposures, orders, 50000), orders }
 }
 function pair(start, end, loss) {
@@ -192,14 +206,22 @@ result.sensitivity = [0, 0.25].map(loss => {
   return { loss, wins, ties, worse, betterDrawdown, worseDrawdown }
 })
 result.comparison = compare(simulate, first, split, last, dates, nav)
+result.comparison.validation = validation(simulate, dates, begin, last)
 result.comparison.observations = result.observations
 result.comparison.coverage = result.coverage
 function extended(start, end) {
+  // Equal-weight active funds only. Reset the benchmark weights at the membership change.
+  const sleeve = [1]
+  for (let i = start + 1; i <= end; i++) {
+    const active = codes.filter(c => join[c] < i)
+    const daily = active.reduce((sum, c) => sum + nav(c, i) / nav(c, i - 1), 0) / active.length
+    sleeve.push(sleeve.at(-1) * daily)
+  }
   const results = modes.map(mode => {
     const { orders, ...metrics } = simulate(mode, start, end)
     if (start === begin && end === last) result.extendedTrades[mode] = orders
     assert(orders.every(o => o.day >= paths[o.code].eligible && o.fill > o.day && o.fill <= dates[end]))
-    return { mode, ...metrics }
+    return { mode, ...metrics, matched: constantExposure(sleeve, metrics.exposure) }
   })
   return { start: dates[start], end: dates[end], observations: end - start + 1, results }
 }
@@ -222,5 +244,5 @@ for (let i = begin; i + 60 <= last; i += 60) {
     drawdowns: period.results.map(r => r.drawdown) })
 }
 result.comparison.twoYears = { full, early: extended(begin, mid), late: extended(mid, last), coverage, blocks }
-result.trades = Object.fromEntries(['trend', 'vol', 'crowd', 'mix', 'monthly', 'defense'].map(mode => [mode, simulate(mode, first, last).orders]))
+result.trades = Object.fromEntries(modes.slice(2).map(mode => [mode, simulate(mode, first, last).orders]))
 console.log(JSON.stringify(result))

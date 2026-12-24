@@ -39,7 +39,7 @@ export function basket(funds: Slice[], broad: (boolean | null)[], window: number
   const score = broad.length === 2 && !broad.includes(null)
     ? broad.filter(b => !b).length + Number(breadth >= 2) + Number(breadth >= 4) : null
   return { volatility, weights, contributions, pairs, breadth, score,
-    correlation: pairs.length === expected * (expected - 1) / 2 ? sum(pairs.map(p => p.corr)) / 10 : null }
+    correlation: pairs.length === expected * (expected - 1) / 2 ? sum(pairs.map(p => p.corr)) / pairs.length : null }
 }
 
 export function observe(funds: Fund[], snapshots: Snapshot[], amounts: number[]) {

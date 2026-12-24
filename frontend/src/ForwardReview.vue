@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { defenseReview } from './defense'
+import { classify, defenseReview } from './defense'
 import { shortNames } from './conditions'
 import { pct, type Fund, type SignalReview } from './report'
 
@@ -19,7 +19,7 @@ const show = (x: number | null) => x === null ? '—' : pct(x)
       <div class="phases">
         <b v-for="(label, stage) in phases" :key="stage" :class="{ active: state.stage === Number(stage) }">{{ label }}</b>
       </div>
-      <p>自 {{ state.since }} 进入{{ phases[state.stage] }}阶段。五基等权走势距近 20 日区间高点 {{ pct(state.dd, 1) }}，近 5 日 {{ pct(state.ret5, 1) }}。</p>
+      <p>收盘走势为「{{ classify(state) }}」。自 {{ state.since }} 进入{{ phases[state.stage] }}阶段。五基等权走势距近 20 日区间高点 {{ pct(state.dd, 1) }}，近 5 日 {{ pct(state.ret5, 1) }}。</p>
       <p v-if="state.stage === 20">恢复观察需至少 3 只守住 20 日线且组合近 5 日上涨，已连续满足 {{ state.rebound }}/3 日。</p>
       <p v-else-if="state.stage === 50">进一步恢复需 4 只守住 20 日线、至少 3 只短均线高于长均线且组合近 5 日上涨，已连续满足 {{ Math.min(5, state.strong) }}/5 日。</p>
       <p v-else>若连续两日只有 2 只或更少守住 20 日线，将回到观察阶段。</p>
@@ -46,6 +46,16 @@ const show = (x: number | null) => x === null ? '—' : pct(x)
       <div v-for="h in review.horizons" :key="h.days" class="top">
         <span>{{ h.days }} 个交易日后</span><b>{{ h.count ? h.positive + ' / ' + h.count + ' 笔符合' : '等待样本' }}</b>
       </div>
+      <details v-if="review.byFund?.length">
+        <summary>逐只核对估算和操作方向</summary>
+        <p>误差按最近 20 笔可核对估算计算，单位为百分点。方向按留存记录内已满 10 个交易日的加减仓信号统计，显示符合笔数 / 总笔数。</p>
+        <div class="row"><span>基金</span><span>平均误差</span><span>超出范围</span><span>方向符合</span></div>
+        <div v-for="f in review.byFund" :key="f.code" class="row">
+          <span>{{ shortNames[f.code].slice(0, 4) }}</span>
+          <span>{{ f.mae ?? '—' }}</span><span>{{ f.count ? f.outside + '/' + f.count : '—' }}</span>
+          <span>{{ f.actions ? f.correct + '/' + f.actions : '—' }}</span>
+        </div>
+      </details>
     </template>
     <p v-else>尚无尾盘记录。交易日首次尾盘报告生成后留档，再用正式净值核对。未用历史回测补填。</p>
     <p>仅作研究，买卖建议仍以「今日决策」为准。</p>

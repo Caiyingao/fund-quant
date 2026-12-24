@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { market, buildAllDecisions, parsePortfolio } from './engine.mjs'
 import { codes } from './strategies.mjs'
 import { observe } from '../frontend/src/portfolioRisk.ts'
-import { defenseReview } from '../frontend/src/defense.ts'
+import { classify, defenseReview } from '../frontend/src/defense.ts'
 
 const site = 'https://caiyingao.github.io/fund-quant/report.json'
 const holdings = 'https://api.github.com/repos/Caiyingao/fund-quant/contents/backend/holdings.json?ref=main'
@@ -44,12 +44,17 @@ export function reconcile(report, history, now) {
   const { pulse, funds } = report
   const { rows, tail } = evaluate(report, report.portfolio, now)
   const records = []
+  const seen = new Set()
   for (const entry of history) {
     const { day, at, code, move, band, verdict } = entry
     if (!codes.includes(code) || !['hold', 'buy', 'sell', 'pending'].includes(verdict) ||
         typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day > pulse.day ||
         typeof at !== 'string' || !/^14:(4[5-9]|5\d):\d{2}$/.test(at) ||
         !(move === null || Number.isFinite(move)) || !(band === null || Number.isFinite(band))) continue
+    const key = day + code
+    if (seen.has(key) || (move !== null && !(band > 0)) ||
+        (move === null && ['buy', 'sell'].includes(verdict))) continue
+    seen.add(key)
     records.push({ day, at, code, move, band, verdict })
   }
   // One immutable cohort per trading day, including pauses. Never pick a later, better estimate.
@@ -60,6 +65,7 @@ export function reconcile(report, history, now) {
         verdict: r.verdict })
     }
   }
+  records.sort((a, b) => a.day.localeCompare(b.day))
   const saved = records.slice(-120 * codes.length)
   const scored = saved.map(r => {
     const series = funds.find(f => f.code === r.code).series
@@ -77,7 +83,14 @@ export function reconcile(report, history, now) {
       .map(r => r.forward[i] * (r.verdict === 'sell' ? -1 : 1))
     return { days, count: outcomes.length, positive: outcomes.filter(v => v > 0).length, mean: average(outcomes) }
   })
-  const review = { records: saved, recent: scored.slice(-5), count: valid.length,
+  const byFund = codes.map(code => {
+    const checked = valid.filter(r => r.code === code).slice(-20)
+    const actions = signals.filter(r => r.code === code && r.forward[1] !== null)
+    return { code, count: checked.length, mae: average(checked.map(r => r.error)),
+      outside: checked.filter(r => r.error > r.band).length, actions: actions.length,
+      correct: actions.filter(r => r.forward[1] * (r.verdict === 'sell' ? -1 : 1) > 0).length }
+  })
+  const review = { records: saved, byFund, recent: scored.filter(r => r.day === scored.at(-1).day), count: valid.length,
     days: new Set(saved.map(r => r.day)).size, mae: average(valid.map(r => r.error)),
     outside: valid.filter(r => r.error > r.band).length, horizons }
   return review
@@ -96,7 +109,7 @@ function remind() {
     cash: book.cashPool, observation: risk && { day: risk.day, regime: risk.regime,
       breadth: risk.short.breadth, corr20: risk.short.correlation, corr60: risk.long.correlation,
       volatility: risk.long.volatility, contributions: risk.long.contributions,
-      defense: defense?.now, similarCount: defense?.matches.length },
+      basketState: defense ? classify(defense.now) : null, defense: defense?.now, similarCount: defense?.matches.length },
     funds: rows.map(r => {
       const h = r.holding, s = r.snapshot
       return { code: r.fund.code, latest: r.fund.latest, forDay: r.fund.forDay, verdict: r.verdict,
