@@ -9,6 +9,7 @@ import {
   PauseCircle,
   HelpCircle,
   Calculator,
+  ChevronDown,
   AlertTriangle,
 } from '@lucide/vue'
 import { colors, price, pct, money, signedMoney } from './report'
@@ -18,7 +19,6 @@ import FundChart from './FundChart.vue'
 const props = defineProps<{
   row: DecisionRow
   market: Market
-  cashPool: number
   expired: boolean
 }>()
 
@@ -48,7 +48,49 @@ const timingLabel = computed(() => {
   }
   if (props.market.status === '已收盘') return '已过 15:00 · 明天 14:45 看尾盘估算'
   if (props.market.status === '休市') return '今日休市 · 下个交易日 14:45 看尾盘'
-  return props.expired ? '已过 15:00 仅复盘' : '今日 14:45 尾盘确认后 15:00 前下单'
+  return props.expired ? '历史行情仅供复盘' : '等待有效行情'
+})
+
+// Keep the confirmed NAV checklist independent of the intraday estimate.
+const trend = computed(() => {
+  const { fund, fast, slow, nav, ma20Streak, confirmedAdvice } = props.row
+  const threshold = fund.triggers.standMa20Pct
+  const earlier = fund.series.at(-6)?.[2]
+  const rising = earlier === undefined ? null : fast >= earlier
+  const limit = Math.max(2, 2 * (fund.volatility?.sigma20 ?? 2.5))
+  const premium = (nav / fast - 1) * 100
+  const status = !ma20Streak ? '未超过 20 日线'
+    : ma20Streak < 3 ? '已连续 ' + ma20Streak + ' 天'
+    : rising === false ? '均线仍在下降'
+    : premium > limit ? '高出均线太多' : '已满 3 天'
+  const next = threshold > 0
+    ? '下一交易日净值约需涨 ' + threshold.toFixed(2) + '% 才能碰到当天的 20 日线。'
+    : threshold < 0
+      ? '下一个交易日净值若下跌约 ' + Math.abs(threshold).toFixed(2) + '%，就会回到当天的 20 日均线。'
+      : '下一个交易日净值需要上涨，才有机会超过 20 日均线。'
+  return {
+    loss: confirmedAdvice.state === 'LOSS',
+    status, next, rising, limit, premium,
+    direction: fast > slow ? '短期走势较强' : fast < slow ? '短期走势偏弱' : '两条均线持平',
+  }
+})
+
+const feeGroups = computed(() => {
+  const h = props.row.holding
+  return [
+    { rate: '免赎回费', shares: h.freeShares },
+    { rate: '收取 0.5%', shares: h.fee05Shares - h.uncertainShares },
+    { rate: '待核实，最多 0.5%', shares: h.uncertainShares },
+    { rate: '收取 1.5%', shares: h.fee15Shares },
+  ].filter(group => group.shares > 0)
+})
+
+const averages = computed(() => {
+  const { ma100, ma250, dev100, dev250 } = fund.value.longMA
+  return [
+    { days: 100, value: ma100, gap: dev100 },
+    { days: 250, value: ma250, gap: dev250 },
+  ]
 })
 
 const chartMetrics = computed(() => {
@@ -97,21 +139,9 @@ const chartMetrics = computed(() => {
     },
   ]
 
-  let todayUse = ''
-  if (r.verdict === 'buy') {
-    todayUse = r.allocation.suggestedAmount > 0
-      ? `今日怎么用：企稳与风控指标全部达标，15:00 前去支付宝加仓 ${money(r.allocation.suggestedAmount)}，完成后到「持仓编辑」记一笔即可。`
-      : `今日怎么用：企稳指标已达标，建议动用现金池 ${r.allocation.suggestedPct}%（先去「持仓编辑」填现金池余额即可算出精确金额），15:00 前下单。`
-  } else if (r.verdict === 'sell') {
-    todayUse = `今日怎么用：已触及盈利保护线，15:00 前去支付宝赎回 ${r.sellSharesNow.toFixed(2)} 份（优先免赎回费份额）；未满 7 天份额留着到期再卖。`
-  } else if (r.verdict === 'pending') {
-    todayUse = '今日怎么用：当前估值卡在触发边界上，14:55 再刷新一次；如果还是待定，今天直接不操作。'
-  } else if (props.market.status === '已收盘') {
-    todayUse = `今日怎么用：已过 15:00 下单截止时间，且当前${r.nav <= r.fast ? `企稳指标未达标（还差 +${Math.max(0.1, standPct).toFixed(1)}%）` : '未达操作条件'}。今天什么都不用做，随机定投的钱先攒现金池，明天 14:45 再看。`
-  } else {
-    todayUse = `今日怎么用：上面指标显示今天不满足${r.isLossMode ? '企稳加仓' : '加减仓'}条件，今天直接不动、不用盯图；14:45 尾盘如有变化系统会自动高亮提醒。`
-  }
-
+  const todayUse = r.verdict === 'buy' ? '本次模型建议加仓 ' + money(r.allocation.suggestedAmount) + '，仅在当前快照有效期内参考。'
+    : r.verdict === 'sell' ? '本次模型建议减仓 ' + r.sellSharesNow.toFixed(2) + ' 份，请先核对支付宝实际费用。'
+    : r.plainHint
   return { items, todayUse }
 })
 
@@ -148,7 +178,7 @@ const chartKeys = computed(() => {
       </div>
 
       <!-- Direct Action Card: 1-second answer -->
-      <section class="decision-card" :class="'vcard-' + row.verdict">
+      <section v-if="!row.publicOnly" class="decision-card" :class="'vcard-' + row.verdict">
         <div class="decision-top">
           <span class="decision-kicker">
             <TrendingUp v-if="row.verdict === 'buy'" :size="16" />
@@ -174,16 +204,11 @@ const chartKeys = computed(() => {
 
         <!-- Action-specific execution strip -->
         <div v-if="row.verdict === 'buy'" class="exec-strip">
-          <template v-if="row.allocation.suggestedAmount > 0">
-            建议金额 <b>{{ money(row.allocation.suggestedAmount) }}</b>（现金池 {{ row.allocation.suggestedPct }}%，优先级 #{{ row.allocation.priority }}）· 请在 15:00 前下单
-          </template>
-          <template v-else>
-            建议比例 <b>现金池 {{ row.allocation.suggestedPct }}%</b>（当前现金池为 ¥0，<button class="inline-link" @click="$emit('edit')">去填入余额</button> 即可算出具体金额）
-          </template>
+          建议金额 <b>{{ money(row.allocation.suggestedAmount) }}</b>（现金池 {{ row.allocation.suggestedPct }}%，优先级 #{{ row.allocation.priority }}）
         </div>
 
         <div v-else-if="row.verdict === 'sell'" class="exec-strip sell">
-          今日可卖 <b>{{ row.sellSharesNow.toFixed(2) }} 份</b>（免赎回费 {{ row.holding.freeShares.toFixed(2) }} 份，0.5%档 {{ row.holding.fee05Shares.toFixed(2) }} 份）
+          今日可卖 <b>{{ row.sellSharesNow.toFixed(2) }} 份</b>（免赎回费 {{ row.holding.freeShares.toFixed(2) }} 份，按最高 0.5% 估算 {{ row.holding.fee05Shares.toFixed(2) }} 份）
           <template v-if="row.holding.fee15Shares > 0">
             · 另有 <b>{{ row.holding.fee15Shares.toFixed(2) }} 份</b> 不满 7 天（{{ row.holding.fee15UnlockDate }} 到期后再卖）
           </template>
@@ -199,10 +224,14 @@ const chartKeys = computed(() => {
         <div class="holding-head">
           <span>{{ row.holdingLabel }}</span>
           <button class="inline-edit" @click="$emit('edit')">
-            <SlidersHorizontal :size="13" />记定投 / 改持仓
+            <SlidersHorizontal :size="13" />{{ row.publicOnly ? '导入本机持仓' : '记定投 / 改持仓' }}
           </button>
         </div>
-        <div v-if="row.holding.shares > 0" class="holding-grid">
+        <div v-if="row.publicOnly">
+          <strong>{{ money(fund.referenceValue) }}</strong>
+          <p class="empty-note">市值按 {{ fund.latest }} 正式净值计算。{{ row.changeLabel }}涨跌幅 {{ pct(row.changePct) }}{{ row.isLiveDecision ? ' 为盘中估算，未计入市值' : '' }}。</p>
+        </div>
+        <div v-else-if="row.holding.shares > 0" class="holding-grid">
           <div>
             <span>当前现值</span>
             <b>{{ money(row.holding.amount) }}</b>
@@ -225,7 +254,7 @@ const chartKeys = computed(() => {
             <b v-else class="be-num">待达 +10%</b>
           </div>
         </div>
-        <p v-else class="empty-note">当前为空仓，等待多头企稳后提示建仓。</p>
+        <p v-else class="empty-note">当前为空仓。</p>
       </section>
 
       <!-- DCA Cost-Down Simulator: ONLY displayed when there is an active BUY verdict -->
@@ -247,46 +276,86 @@ const chartKeys = computed(() => {
         </p>
       </section>
 
-      <!-- Collapsible Technical Details (keep first screen clean!) -->
-      <details class="metrics">
-        <summary>
-          展开均线临界线与长期位置 · 20 日线 {{ price(row.fast) }} / 60 日线 {{ price(row.slow) }} · {{ row.longMaLabel }}
-        </summary>
-        <ul class="tech-list">
-          <li><b>企稳门槛（20 日线）：</b>{{ row.ma20Hint }}，需连站 ≥3 日（当前 {{ row.ma20Streak }}/3）+ MA20 五日斜率向上 + 偏离 ≤ 2σ20（{{ fund.volatility?.sigma20 ? (2 * fund.volatility.sigma20).toFixed(1) + '%' : '—' }}）</li>
-          <li><b>中线趋势（20/60 线）：</b>{{ row.crossHint }} · 近 20 日涨跌 {{ pct(fund.mom20Pct ?? 0, 1) }}</li>
-          <li>
-            <b>MA100（约半年）：</b>
-            <template v-if="fund.longMA.ma100 !== null">{{ price(fund.longMA.ma100) }}（偏离 {{ pct(fund.longMA.dev100!, 1) }}）</template>
-            <template v-else>数据不足 100 天</template>
-          </li>
-          <li>
-            <b>MA250（年线）：</b>
-            <template v-if="fund.longMA.ma250 !== null">{{ price(fund.longMA.ma250) }}（偏离 {{ pct(fund.longMA.dev250!, 1) }}）</template>
-            <template v-else>数据不足 250 天</template>
-          </li>
-        </ul>
-      </details>
+      <div class="answers" aria-label="持仓常见问题">
+        <details>
+          <summary>
+            <span>{{ trend.loss ? '离企稳补仓还差什么？' : '最近走势怎么样？' }}</span>
+            <b>{{ trend.loss ? trend.status : trend.direction }}</b><ChevronDown :size="16" />
+          </summary>
+          <div class="answer">
+            <p class="lead">{{ fund.latest }} 确认净值 <strong>{{ price(row.nav) }}</strong>，{{ row.nav > row.fast ? '高于' : row.nav < row.fast ? '低于' : '等于' }}最近 20 个交易日的平均值 <strong>{{ price(row.fast) }}</strong>。</p>
+            <p>{{ trend.next }}<template v-if="trend.loss && !row.ma20Streak">首次高于均线，只算达标第 1 天。</template></p>
+            <template v-if="trend.loss">
+              <dl>
+                <div>
+                  <dt>连续 3 天高于 20 日均线</dt>
+                  <dd>{{ row.ma20Streak >= 3 ? '已满 3 天' : '已达标 ' + row.ma20Streak + ' 天' }}</dd>
+                </div>
+                <div>
+                  <dt>20 日线不低于 5 个交易日前</dt>
+                  <dd>{{ trend.rising === null ? '数据不足' : trend.rising ? '持平或上升' : '仍在下降' }}</dd>
+                </div>
+                <div>
+                  <dt>最多高出 20 日线 {{ trend.limit.toFixed(1) }}%</dt>
+                  <dd>{{ trend.premium === 0 ? '与均线持平' : (trend.premium > 0 ? '高出 ' : '低于均线 ') + Math.abs(trend.premium).toFixed(1) + '%' }}</dd>
+                </div>
+              </dl>
+              <p>满足这三项后，还要核对补仓记录、预算和仓位。</p>
+            </template>
+            <p><strong>{{ trend.direction }}。</strong>20 日均线 {{ price(row.fast) }}，60 日均线 {{ price(row.slow) }}。近 20 个交易日涨跌幅为 {{ pct(fund.mom20Pct, 1) }}。</p>
+            <details class="more">
+              <summary>和过去的平均净值相比 <ChevronDown :size="14" /></summary>
+              <p v-for="a in averages" :key="a.days">
+                近 {{ a.days }} 个交易日<template v-if="a.value !== null && a.gap !== null">的平均净值为 {{ price(a.value) }}，当前净值{{ a.gap === 0 ? '与其持平' : (a.gap > 0 ? '高出 ' : '低了 ') + Math.abs(a.gap).toFixed(1) + '%' }}。</template><template v-else>的数据不足。</template>
+              </p>
+              <p>低于过去的平均值，不能单独作为补仓依据。</p>
+            </details>
+          </div>
+        </details>
 
-      <details v-if="snapshot" class="metrics">
-        <summary>
-          展开分批份额与盘中估算精度 · 质量「{{ snapshot.quality }}」· 40 日 MAE {{ snapshot.closeMAE?.toFixed(3) ?? '—' }}% · 误差带 ±{{ snapshot.band?.toFixed(2) ?? '—' }}%
-        </summary>
-        <p>
-          分批份额：免赎回费 <b>{{ row.holding.freeShares.toFixed(2) }}</b> 份 · 0.5%档 <b>{{ row.holding.fee05Shares.toFixed(2) }}</b> 份 · 1.5%档 <b>{{ row.holding.fee15Shares.toFixed(2) }}</b> 份{{ row.holding.fee15UnlockDate ? `（${row.holding.fee15UnlockDate} 满7天）` : '' }}；扣费净值 {{ money(row.holding.netValue) }}。
-        </p>
-        <p>估算模型：<b>{{ snapshot.method ?? 'ETF 岭回归' }}</b>（安全系数 k={{ snapshot.bandMultiplier ?? 1 }}）。</p>
-        <p>
-          近 {{ snapshot.valDays ?? 40 }} 日收盘 MAE {{ snapshot.closeMAE?.toFixed(3) ?? '—' }}%，近 20 日 MAE {{ snapshot.recentMAE?.toFixed(3) ?? '—' }}%，保守扰动带 ±{{ snapshot.band?.toFixed(3) ?? '—' }}%。
-        </p>
-        <p v-if="snapshot.tailMAE !== null">
-          实测尾盘平均误差 {{ snapshot.tailMAE.toFixed(3) }}%（共 {{ snapshot.history.length }} 次）。
-        </p>
-        <p v-else>真实尾盘复盘样本尚未积累（交易日 14:45 首次有效快照后开始记录）。</p>
-        <p v-for="point in snapshot.history.slice().reverse()" :key="point.day">
-          {{ point.day }}　实测尾盘误差 {{ point.error.toFixed(3) }}%
-        </p>
-      </details>
+        <details v-if="row.holding.shares > 0">
+          <summary>
+            <span>全部卖出要扣多少钱？</span>
+            <b>{{ row.holding.uncertainShares ? '最多 ' : '约 ' }}{{ money(row.holding.estimatedFee) }}</b><ChevronDown :size="16" />
+          </summary>
+          <div class="answer">
+            <p v-if="row.holding.uncertainShares" class="lead">原有份额在登记时已满 7 天，是否满 30 天待核实。按 {{ fund.latest }} 净值和项目费率估算，费用在 <strong>{{ money(row.holding.minimumFee) }} 至 {{ money(row.holding.estimatedFee) }}</strong> 之间。模型暂按较高费用计算。</p>
+            <p v-else class="lead">按已记录的份额和 {{ fund.latest }} 的净值估算，全部赎回扣费后约为 <strong>{{ money(row.holding.netValue) }}</strong>。</p>
+            <dl>
+              <div v-for="group in feeGroups" :key="group.rate">
+                <dt>{{ group.rate }}</dt><dd>{{ group.shares.toFixed(2) }} 份</dd>
+              </div>
+            </dl>
+            <p v-if="row.holding.fee15Shares > 0">其中 {{ row.holding.fee15Shares.toFixed(2) }} 份尚未满 7 天<template v-if="row.holding.fee15UnlockDate">，最早一批在 {{ row.holding.fee15UnlockDate }} 满 7 天</template>。</p>
+            <p>这里只估算费用。是否卖出请看页面上方的模型信号，实际费用和到账金额以支付宝为准。</p>
+          </div>
+        </details>
+
+        <details v-if="snapshot">
+          <summary>
+            <span>尾盘估算有多准？</span>
+            <b>{{ snapshot.tailMAE == null ? '暂无实测' : '已记录 ' + snapshot.history.length + ' 次' }}</b>
+            <ChevronDown :size="16" />
+          </summary>
+          <div class="answer">
+            <p v-if="snapshot.tailMAE == null" class="lead">还没有可核对的尾盘记录，暂时无法判断 14:45 的估算有多准。</p>
+            <p v-else class="lead">最近 {{ snapshot.history.length }} 次尾盘估算与最终公布的涨跌幅，平均相差 <strong>{{ snapshot.tailMAE.toFixed(3) }} 个百分点</strong>。</p>
+            <p v-if="snapshot.closeMAE != null">用过去 {{ snapshot.valDays ?? 40 }} 个交易日的<strong>收盘行情</strong>回算，涨跌幅平均相差 {{ snapshot.closeMAE.toFixed(3) }} 个百分点。这项结果只反映收盘时的表现。</p>
+            <p v-if="snapshot.band != null">模型把估算涨跌幅分别调高、调低 <strong>{{ snapshot.band.toFixed(2) }} 个百分点</strong>。如果操作建议随之改变，页面就会提示「临界核对」。实际误差可能更大。</p>
+            <details class="more">
+              <summary>估算方法与历史记录 <ChevronDown :size="14" /></summary>
+              <p>历史拟合质量{{ snapshot.quality }}<template v-if="snapshot.method"> · {{ snapshot.method }}</template></p>
+              <p v-if="snapshot.recentMAE != null">近 20 个交易日收盘平均误差 {{ snapshot.recentMAE.toFixed(3) }} 个百分点。</p>
+              <p v-if="snapshot.bandMultiplier != null">误差检查范围按基础值的 {{ snapshot.bandMultiplier }} 倍计算。</p>
+              <dl v-if="snapshot.history.length">
+                <div v-for="point in snapshot.history.slice().reverse()" :key="point.day">
+                  <dt>{{ point.day }}</dt><dd>相差 {{ point.error.toFixed(3) }} 个百分点</dd>
+                </div>
+              </dl>
+            </details>
+          </div>
+        </details>
+      </div>
     </section>
 
     <!-- Clean NAV & Moving Averages Chart (no legacy cut-loss backtest) -->
@@ -322,3 +391,57 @@ const chartKeys = computed(() => {
     </section>
   </article>
 </template>
+
+<style scoped>
+.answers {
+  margin-top: 16px;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.answers > details { border-top: 1px solid var(--line); }
+.answers summary {
+  min-height: 50px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  list-style: none;
+}
+.answers summary::-webkit-details-marker { display: none; }
+.answers summary b {
+  margin-left: auto;
+  color: var(--teal);
+  text-align: right;
+  font-size: 12px;
+  font-weight: 550;
+}
+.answers svg { flex: none; color: var(--soft); }
+.answers details[open] > summary svg { transform: rotate(180deg); }
+.answer { padding: 0 0 13px; color: #485f56; }
+.answer p + p, .more { margin-top: 8px; }
+.answer strong { color: var(--ink); }
+.lead { padding: 10px 12px; border-radius: 9px; background: #eff6f2; }
+.answer dl { margin: 10px 0; }
+.answer dl div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  padding: 7px 0;
+  border-bottom: 1px dashed var(--line);
+}
+.answer dd { margin: 0; color: var(--ink); text-align: right; font-weight: 600; }
+.answer dt, .answer dd { min-width: 0; overflow-wrap: anywhere; }
+.answer .more summary {
+  min-height: 40px;
+  color: var(--teal);
+  font-size: 13px;
+  font-weight: 550;
+}
+@media (max-width: 360px) {
+  .answers summary { font-size: 13px; gap: 4px; }
+  .answer dl { font-size: 12px; }
+}
+</style>

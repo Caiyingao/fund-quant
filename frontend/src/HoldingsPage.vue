@@ -1,52 +1,18 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
-import {
-  ArrowLeft,
-  Check,
-  CloudUpload,
-  Copy,
-  ExternalLink,
-  KeyRound,
-  Minus,
-  Plus,
-  RefreshCw,
-} from '@lucide/vue'
-import { last, money, pct, price, signedMoney, type Fund, type HoldingLot, type PoolDraw } from './report'
+import { computed, reactive, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { ChevronDown, ChevronRight, Wallet, X, Download, Upload } from '@lucide/vue'
+import { last, money, pct, price, signedMoney, type Fund } from './report'
 import type { DecisionRow } from './conditions'
-import {
-  buildHoldingsPayload,
-  calibrateLots,
-  GITHUB_ACTIONS_URL,
-  GITHUB_EDIT_URL,
-  GITHUB_TOKEN_CREATE_URL,
-  resolveUserHolding,
-  type CommitResult,
-  type HoldingsFile,
-  type HoldingsFileEntry,
-  type SyncState,
-} from './portfolio'
+import { beijingDay, validDay, calibrateLots, resolveUserHolding, TRACKING_START,
+  type HoldingsFile, type HoldingsFileEntry } from './portfolio'
 
 const props = defineProps<{
   funds: Fund[]
   rows: DecisionRow[]
-  defaultCashPool: number
-  defaultPoolDraws: PoolDraw[]
-  token: string
-  hasToken: boolean
-  remoteHoldings: HoldingsFile | null
-  syncing: boolean
-  syncState: SyncState
-  syncMessage: string
-  syncError: string
-  lastCommit: CommitResult | null
-}>()
-
-const emit = defineEmits<{
-  back: []
-  refreshReport: []
-  setToken: [token: string]
-  fetchRemote: []
-  commit: [payload: HoldingsFile, message: string]
+  portfolio: HoldingsFile | null
+  storageError: string
+  save: (payload: HoldingsFile) => boolean
+  importFile: (file: File, codes: string[]) => Promise<boolean>
 }>()
 
 interface FundDraft {
@@ -54,15 +20,17 @@ interface FundDraft {
   returnPct: string
   profit: string
   extraCash: string
-  quickAmount: string
-  quickType: 'buy' | 'sell'
-  quickNav: string
+  quickAmount: Record<'buy' | 'sell', string>
+  confirmedShares: string
+  confirmDay: string
+  calibratedShares: string
+  openingDay: string
+  addedDay: string
 }
 
 const drafts = reactive<Record<string, FundDraft>>({})
+const side = shallowRef<'buy' | 'sell'>('buy')
 const cashPoolInput = ref('0')
-const tokenInput = ref(props.token)
-const copied = ref(false)
 const toast = ref('')
 
 function showToast(msg: string) {
@@ -73,40 +41,36 @@ function showToast(msg: string) {
 }
 
 function syncDrafts() {
-  const pool = props.remoteHoldings?.cashPool ?? props.defaultCashPool ?? 0
+  const pool = props.portfolio?.cashPool ?? 0
   cashPoolInput.value = pool > 0 ? pool.toFixed(2) : '0'
   for (const f of props.funds) {
-    const h = resolveUserHolding(f, props.remoteHoldings)
-    const nav = last(f)[1]
+    const h = resolveUserHolding(f, props.portfolio)
     const prev = drafts[f.code]
     drafts[f.code] = {
       amount: h.amount > 0 ? h.amount.toFixed(2) : '0',
       returnPct: h.returnPct !== null ? h.returnPct.toFixed(2) : '0',
       profit: h.shares > 0 ? h.profit.toFixed(2) : '0',
       extraCash: h.extraCash > 0 ? h.extraCash.toFixed(2) : '0',
-      quickAmount: prev?.quickAmount ?? '',
-      quickType: prev?.quickType ?? 'buy',
-      quickNav: nav.toFixed(4),
+      quickAmount: prev?.quickAmount ?? { buy: '', sell: '' },
+      confirmedShares: prev?.confirmedShares ?? '',
+      confirmDay: prev?.confirmDay ?? '',
+      calibratedShares: h.shares.toFixed(2),
+      openingDay: '', addedDay: '',
     }
   }
 }
 
-watch(() => [props.funds, props.remoteHoldings, props.defaultCashPool], syncDrafts, { immediate: true, deep: true })
-watch(() => props.token, v => { tokenInput.value = v })
+watch(() => props.portfolio, syncDrafts, { immediate: true })
 
-onMounted(() => {
-  if (props.hasToken && !props.remoteHoldings) {
-    emit('fetchRemote')
-  }
-})
-
+const publicView = computed(() => props.rows.every(r => r.publicOnly))
 const totals = computed(() => {
+  const reference = props.funds.reduce((sum, f) => sum + f.referenceValue, 0)
   const amount = props.rows.reduce((s, r) => s + r.holding.amount, 0)
   const cost = props.rows.reduce((s, r) => s + r.holding.cost, 0)
   const profit = amount - cost
   const ret = cost > 0 ? (amount / cost - 1) * 100 : null
   const pool = Math.max(0, Number(cashPoolInput.value) || 0)
-  return { amount, cost, profit, ret, pool }
+  return { amount, cost, profit, ret, pool, reference }
 })
 
 function onAmountOrRetChange(code: string) {
@@ -139,640 +103,485 @@ function onProfitChange(code: string) {
   }
 }
 
-function getConfirmDate(fund: Fund): string {
-  const cn = new Date(Date.now() + 8 * 3600000).toISOString()
-  const clock = cn.slice(11, 16)
-  // P1-2: orders before 15:00 confirm at T+1 (nextConfirmDay); at/after 15:00 confirm at T+2 (after15ConfirmDay)
-  if (clock >= '15:00' && fund.after15ConfirmDay) return fund.after15ConfirmDay
-  return fund.nextConfirmDay ?? fund.forDay
+const cents = (n: number) => Math.round(n * 100) / 100
+const pending = computed(() => props.portfolio?.funds[fund.value.code]?.pending)
+const pendingTotal = computed(() => Object.values(props.portfolio?.funds ?? {})
+  .reduce((sum, e) => sum + (e.pending?.side === 'buy' ? e.pending.amount : 0), 0))
+
+function saveEntry(entry?: HoldingsFileEntry, pool = Number(cashPoolInput.value), draw = 0) {
+  if (!Number.isFinite(pool) || pool < 0) {
+    showToast('请输入有效的现金池余额')
+    return false
+  }
+  const funds = { ...props.portfolio?.funds }
+  if (entry) funds[fund.value.code] = entry
+  const poolDraws = [...(props.portfolio?.poolDraws ?? [])]
+  if (draw > 0) poolDraws.push({ day: beijingDay(), amount: draw })
+  return props.save({
+    asOf: beijingDay(), funds, cashPool: cents(pool), poolDraws,
+    note: '本机记录，份额以实际确认为准',
+  })
 }
 
-function getTodayBeijing(): string {
-  return new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
+function recordPending() {
+  const code = fund.value.code
+  const amount = cents(Number(draft.value.quickAmount[side.value]))
+  if (pending.value || !Number.isFinite(amount) || amount <= 0) return showToast('请填写有效金额')
+  if (side.value === 'sell' && !current.value.holding.shares) return showToast('当前没有可减仓份额')
+  const entry = props.portfolio?.funds[code] ?? { amount: 0, returnPct: 0, extraCash: 0, lots: [] }
+  if (saveEntry({ ...entry, pending: { side: side.value, amount, day: beijingDay(), tier: current.value.dcaTier } })) {
+    draft.value.quickAmount[side.value] = ''
+    showToast('已记为待确认，持仓未变')
+  }
 }
 
-function collectEntries(): Record<string, HoldingsFileEntry> {
-  const entries: Record<string, HoldingsFileEntry> = {}
-  for (const f of props.funds) {
-    const d = drafts[f.code]
-    const cur = resolveUserHolding(f, props.remoteHoldings)
-    const nav = last(f)[1]
-    const amount = Math.max(0, Number(d?.amount) || 0)
-    const profit = Number(d?.profit)
-    const ret = Number(d?.returnPct)
-    let cost = 0
-    let returnPct = 0
-    if (amount > 0) {
-      if (Number.isFinite(profit) && amount - profit > 0.01) {
-        cost = amount - profit
-        returnPct = (amount / cost - 1) * 100
-      } else if (Number.isFinite(ret) && 1 + ret / 100 > 0.01) {
-        cost = amount / (1 + ret / 100)
-        returnPct = ret
-      } else {
-        cost = amount
-      }
-    }
-    const targetShares = amount > 0 ? Math.round((amount / nav) * 100) / 100 : 0
-    // P1-3: conservative confirmDate for any newly added shares found during Alipay calibration
-    const nextLots = calibrateLots(cur.lots, getConfirmDate(f), targetShares, cost)
-    entries[f.code] = {
-      amount: Math.round(amount * 100) / 100,
-      returnPct: Math.round(returnPct * 100) / 100,
-      extraCash: Math.max(0, Math.round((Number(d?.extraCash) || 0) * 100) / 100),
-      armed: amount > 0 ? cur.armed : false,
-      peakProfit: amount > 0 ? cur.peakProfit : 0,
-      halfDone: amount > 0 ? cur.halfDone : false,
-      episode: cur.episode,
-      lots: nextLots,
+function cancelPending() {
+  const entry = props.portfolio?.funds[fund.value.code]
+  if (entry?.pending && window.confirm('撤销本机待确认记录？此操作不会撤销支付宝订单。')) {
+    if (saveEntry({ ...entry, pending: undefined })) showToast('已撤销本机记录')
+  }
+}
+
+function confirmOrder() {
+  const order = pending.value
+  if (!order) return
+  const d = draft.value
+  const h = current.value.holding
+  const shares = cents(Number(d.confirmedShares))
+  const input = d.quickAmount[order.side]
+  const amount = cents(input === '' ? order.amount : Number(input))
+  if (!Number.isFinite(shares) || shares <= 0 || !Number.isFinite(amount) || amount <= 0) return showToast('请填写实际金额与份额')
+  if (!validDay(d.confirmDay) || d.confirmDay < order.day) return showToast('确认日应在登记日与今天之间')
+  const buy = order.side === 'buy'
+  if (!buy && shares > h.shares) return showToast('减仓份额超过持仓，请核对')
+  const nextShares = cents(h.shares + (buy ? shares : -shares))
+  const cost = buy ? cents(h.cost + amount) : cents(h.cost * nextShares / h.shares)
+  const lots = calibrateLots(h.lots, d.confirmDay, nextShares, cost)
+  const episode = { ...h.episode }
+  if (buy) {
+    const id = fund.value.episodeId
+    if (episode.id !== id) Object.assign(episode, { id, buys: 0, addDone: false })
+    if (order.tier === 'strong') episode.addDone = true
+    else episode.buys++
+    episode.lastNav = amount / shares
+    episode.lastBuyDay = d.confirmDay
+  }
+  const value = cents(nextShares * last(fund.value)[1])
+  const pool = Number(cashPoolInput.value)
+  const draw = buy ? Math.min(pool, amount) : 0
+  if (buy && amount > pool && !window.confirm('本次需从现金池外追加 ' + money(amount - pool) + '，确认按实际成交记录入账？')) return
+  if (saveEntry({
+    amount: value, returnPct: cost > 0 ? cents((value / cost - 1) * 100) : 0,
+    lots, episode, extraCash: h.extraCash, armed: nextShares > 0 && h.armed,
+    peakProfit: nextShares > 0 ? h.peakProfit : 0,
+    halfDone: nextShares > 0 && (h.halfDone || (!buy && h.armed && shares >= h.shares * 0.3)),
+  }, pool - draw, draw)) {
+    d.confirmedShares = ''
+    d.confirmDay = ''
+    d.quickAmount[order.side] = ''
+    showToast('已按确认份额更新本机持仓')
+  }
+}
+
+function submitCalibration() {
+  const d = draft.value
+  const h = current.value.holding
+  const amount = cents(Number(d.amount))
+  const cost = cents(amount - Number(d.profit))
+  const shares = cents(Number(d.calibratedShares))
+  const extraCash = cents(Number(d.extraCash))
+  if (![amount, cost, shares, extraCash].every(n => Number.isFinite(n) && n >= 0) ||
+      !amount || !cost || !shares) return showToast('请核对金额、成本和实际份额')
+  if (shares > h.shares && !validDay(d.addedDay)) return showToast('新增份额需填写实际确认日')
+  const navAmount = cents(shares * last(fund.value)[1])
+  if (Math.abs(navAmount - amount) > 0.02 && !window.confirm('填写的市值与最新净值折算结果不一致。将按实际份额计算市值，并按所填金额与收益计算成本，确认保存？')) return
+  const lots = calibrateLots(h.lots, d.addedDay, shares, cost)
+  if (d.openingDay && h.lots.some(l => l.confirmDate === null)) {
+    for (const lot of lots) {
+      if (lot.confirmDate !== null) continue
+      if (!validDay(d.openingDay) || (lot.heldBy && d.openingDay > lot.heldBy)) return showToast('原份额确认日不能晚于已知持有日 ' + lot.heldBy)
+      lot.confirmDate = d.openingDay
+      delete lot.heldBy
     }
   }
-  return entries
+  lots.sort((a,b) => (a.confirmDate ?? '').localeCompare(b.confirmDate ?? ''))
+  if (saveEntry({ amount: navAmount, returnPct: cents((navAmount / cost - 1) * 100), extraCash, lots,
+    armed: h.armed, peakProfit: h.peakProfit, halfDone: h.halfDone, episode: h.episode })) showToast('本机持仓已校准')
 }
 
-function submitCalibration(fund?: Fund) {
-  const pool = Math.max(0, Number(cashPoolInput.value) || 0)
-  const draws = props.remoteHoldings?.poolDraws ?? props.defaultPoolDraws ?? []
-  const payload = buildHoldingsPayload(props.funds, collectEntries(), pool, draws)
-  const msg = fund
-    ? `Update ${fund.code} holding in backend/holdings.json`
-    : 'Update holdings and cashPool in backend/holdings.json'
-  emit('commit', payload, msg)
-}
-
-function submitQuick(fund: Fund) {
-  const d = drafts[fund.code]
-  if (!d) return
-  const tradeAmt = Number(d.quickAmount)
-  const tradeNav = Number(d.quickNav)
-  if (!Number.isFinite(tradeAmt) || tradeAmt <= 0) {
-    showToast('请输入大于 0 的随机定投或减仓金额')
-    return
+function clearPosition() {
+  if (window.confirm('确定清零这只基金的本机持仓？')) {
+    saveEntry({ amount: 0, returnPct: 0, extraCash: 0, lots: [] })
   }
-  const latestNav = last(fund)[1]
-  const execNav = Number.isFinite(tradeNav) && tradeNav > 0 ? tradeNav : latestNav
-  const cur = resolveUserHolding(fund, props.remoteHoldings)
-  const curRow = rowMap.value[fund.code]
-  let pool = Math.max(0, Number(cashPoolInput.value) || 0)
-  const draws: PoolDraw[] = [...(props.remoteHoldings?.poolDraws ?? props.defaultPoolDraws ?? [])]
-  let nextLots: HoldingLot[] = cur.lots.map(l => ({ ...l }))
-  let nextEpisode = { ...cur.episode }
-  let nextArmed = cur.armed
-  let nextPeak = cur.peakProfit
-  let nextHalf = cur.halfDone
-  const todayCn = getTodayBeijing()
-
-  if (d.quickType === 'buy') {
-    const addShares = Math.round((tradeAmt / execNav) * 100) / 100
-    // P1-2: T+1 confirmation date (or T+2 after 15:00 Beijing time)
-    nextLots.push({ confirmDate: getConfirmDate(fund), shares: addShares, cost: Math.round(tradeAmt * 100) / 100 })
-    // Re-distribute cost by weighted average across lots so cost accounting stays consistent with Alipay
-    const totSh = nextLots.reduce((s, l) => s + l.shares, 0)
-    const totC = nextLots.reduce((s, l) => s + l.cost, 0)
-    const avg = totSh > 0 ? totC / totSh : 0
-    nextLots = nextLots.map(l => ({ ...l, cost: Math.round(l.shares * avg * 100) / 100 }))
-
-    const epId = fund.episodeId ?? 0
-    if (nextEpisode.id !== epId) {
-      nextEpisode = { id: epId, buys: 0, addDone: false, lastNav: 0, lastBuyDay: '' }
-    }
-    if (curRow?.dcaTier === 'strong') {
-      nextEpisode.addDone = true
-    } else {
-      nextEpisode.buys += 1
-    }
-    nextEpisode.lastNav = execNav
-    nextEpisode.lastBuyDay = todayCn
-    // P1-5: record draw for 20-trading-day 50% rolling cap
-    draws.push({ day: todayCn, amount: Math.round(tradeAmt * 100) / 100 })
-    if (pool > 0) pool = Math.max(0, Math.round((pool - tradeAmt) * 100) / 100)
-  } else {
-    if (cur.shares <= 0) {
-      showToast('当前为空仓，无法减仓')
-      return
-    }
-    // P0-1: FIFO shares for redemption fee tiers, but allocate remaining cost by weighted average cost (matching Alipay)
-    const origShares = cur.lots.reduce((s, l) => s + l.shares, 0)
-    const origCost = cur.lots.reduce((s, l) => s + l.cost, 0)
-    const avgCost = origShares > 0 ? origCost / origShares : 0
-    const sellSharesTarget = Math.min(origShares, Math.round((tradeAmt / execNav) * 100) / 100)
-    let remShares = sellSharesTarget
-    const kept: HoldingLot[] = []
-    for (const lot of nextLots) {
-      if (remShares <= 0.005) {
-        kept.push({ confirmDate: lot.confirmDate, shares: lot.shares, cost: Math.round(lot.shares * avgCost * 100) / 100 })
-        continue
-      }
-      const take = Math.min(lot.shares, remShares)
-      remShares = Math.max(0, remShares - take)
-      if (lot.shares - take > 0.005) {
-        const remain = Math.round((lot.shares - take) * 100) / 100
-        kept.push({
-          confirmDate: lot.confirmDate,
-          shares: remain,
-          cost: Math.round(remain * avgCost * 100) / 100,
-        })
-      }
-    }
-    nextLots = kept
-    if (!nextLots.length) {
-      nextArmed = false
-      nextPeak = 0
-      nextHalf = false
-    } else if (cur.armed && origShares > 0 && sellSharesTarget >= origShares * 0.3) {
-      // P2: mark halfDone whenever trimming >= 30% while armed (even during intraday boundary check)
-      nextHalf = true
-    }
-  }
-
-  const totShares = Math.round(nextLots.reduce((s, l) => s + l.shares, 0) * 100) / 100
-  const totCost = Math.round(nextLots.reduce((s, l) => s + l.cost, 0) * 100) / 100
-  const nextAmount = Math.round(totShares * latestNav * 100) / 100
-  const nextRet = totShares > 0 && totCost > 0 ? Math.round((nextAmount / totCost - 1) * 10000) / 100 : 0
-
-  const entries = collectEntries()
-  entries[fund.code] = {
-    amount: nextAmount,
-    returnPct: nextRet,
-    extraCash: Math.max(0, Math.round((Number(d.extraCash) || 0) * 100) / 100),
-    armed: nextArmed,
-    peakProfit: nextPeak,
-    halfDone: nextHalf,
-    episode: nextEpisode,
-    lots: nextLots,
-  }
-  const actionLabel = d.quickType === 'buy' ? `DCA +${tradeAmt.toFixed(2)}` : `Redeem -${tradeAmt.toFixed(2)}`
-  const payload = buildHoldingsPayload(props.funds, entries, pool, draws)
-  d.quickAmount = ''
-  cashPoolInput.value = pool > 0 ? pool.toFixed(2) : '0'
-  emit('commit', payload, `${actionLabel} ${fund.code} in backend/holdings.json`)
 }
 
-function clearPosition(fund: Fund) {
-  const d = drafts[fund.code]
-  if (!d) return
-  d.amount = '0'
-  d.returnPct = '0'
-  d.profit = '0'
-  submitCalibration(fund)
-}
+const importing = shallowRef(false)
 
-function saveToken() {
-  const cleaned = tokenInput.value.trim()
-  if (!cleaned) {
-    showToast('请先粘贴 GitHub Token')
-    return
+async function importBackup(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file || importing.value) return
+  importing.value = true
+  const imported = await props.importFile(file, props.funds.map(f => f.code))
+  importing.value = false
+  input.value = ''
+  if (imported) {
+    for (const code in drafts) delete drafts[code]
+    syncDrafts()
+    settings.value?.close()
+    showToast('已从本机导入持仓')
   }
-  emit('setToken', cleaned)
-  emit('fetchRemote')
 }
 
-function clearToken() {
-  tokenInput.value = ''
-  emit('setToken', '')
-  showToast('已清除本机 Token')
-}
-
-async function copyJson() {
-  const pool = Math.max(0, Number(cashPoolInput.value) || 0)
-  const draws = props.remoteHoldings?.poolDraws ?? props.defaultPoolDraws ?? []
-  const text = JSON.stringify(buildHoldingsPayload(props.funds, collectEntries(), pool, draws), null, 2)
-  try {
-    await navigator.clipboard.writeText(text)
-    copied.value = true
-    showToast('已复制最新 holdings.json')
-    window.setTimeout(() => { copied.value = false }, 2200)
-  } catch {
-    showToast('复制失败，请手动复制')
-  }
+function downloadBackup() {
+  if (!props.portfolio) return
+  const url = URL.createObjectURL(new Blob([JSON.stringify(props.portfolio, null, 2)], { type: 'application/json' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = 'holdings.local-' + beijingDay() + '.json'
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 const rowMap = computed(() => Object.fromEntries(props.rows.map(r => [r.fund.code, r])))
+
+const picker = useTemplateRef<HTMLInputElement>('picker')
+const settings = useTemplateRef<HTMLDialogElement>('settings')
+const selectedCode = shallowRef(props.funds[0]?.code)
+const fund = computed(() => props.funds.find(f => f.code === selectedCode.value) ?? props.funds[0])
+const current = computed(() => rowMap.value[fund.value.code])
+const openingPeriod = computed(() => {
+  const lots = current.value.holding.lots.filter(lot => !lot.confirmDate && lot.heldBy)
+  if (!lots.length) return ''
+  const latest = Math.max(...lots.map(lot => Date.parse(lot.heldBy!)))
+  const days = (Date.parse(TRACKING_START) - latest) / 86400000
+  if (days >= 30) return '跟踪时原有份额已满 30 天。'
+  if (days >= 7) return '跟踪时原有份额已满 7 天。'
+  return '原有份额持有时间待核实。'
+})
+const draft = computed(() => drafts[fund.value.code])
+const calibrating = shallowRef(false)
+const modes = [
+  { key: 'buy', label: '追加定投' },
+  { key: 'sell', label: '减仓卖出' },
+  { key: 'calibrate', label: '持仓校准' },
+] as const
+
+function chooseMode(key: typeof modes[number]['key']) {
+  calibrating.value = key === 'calibrate'
+  if (key !== 'calibrate') side.value = key
+}
 </script>
 
 <template>
-  <section class="editor-page" aria-label="持仓编辑并直连 GitHub 更新 holdings.json">
-    <div class="editor-hero panel">
-      <div class="hero-top">
-        <button class="back-btn" @click="$emit('back')">
-          <ArrowLeft :size="15" />返回今日决策
-        </button>
-        <span class="sync-pill" :class="{ custom: syncState === 'connected', err: syncState === 'error' }">
-          {{ syncState === 'connected' ? '✓ 已连上 GitHub（读写正常）' : syncState === 'connecting' ? '正在验证连接…' : syncState === 'error' ? '✗ 连接失败，请看下方原因' : hasToken ? '已填 Token（点击测试连接）' : '未配置 Token' }}
-        </span>
-      </div>
-
-      <div class="hero-body">
-        <div>
-          <h1>持仓与现金池管理 · 直连 GitHub</h1>
-          <p class="hero-desc">
-            修改直接写入仓库 <code>backend/holdings.json</code>。追加定投会自动新增带确认日的份额批次（精确追踪 7 天 / 30 天赎回费），照支付宝校准会保留盈利武装状态与峰值利润，不再被重置。
-          </p>
-        </div>
-
-        <div class="hero-stats">
-          <div>
-            <span>当前总市值</span>
-            <strong>{{ money(totals.amount) }}</strong>
-          </div>
-          <div>
-            <span>估算总成本</span>
-            <strong>{{ money(totals.cost) }}</strong>
-          </div>
-          <div>
-            <span>累计盈亏</span>
-            <strong :class="totals.profit >= 0 ? 'up' : 'down'">
-              {{ signedMoney(totals.profit) }}
-              <small v-if="totals.ret !== null">{{ pct(totals.ret, 1) }}</small>
-            </strong>
-          </div>
-          <div>
-            <span>现金池余额 P（待投）</span>
-            <div class="pool-input-wrap">
-              <input v-model="cashPoolInput" type="number" step="500" min="0" inputmode="decimal" aria-label="现金池余额" />
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- GitHub Direct Sync Auth Box -->
-      <div class="token-box">
-        <div class="token-head">
-          <span><KeyRound :size="14" />GitHub 直连鉴权（仅存本机浏览器，不入仓库）</span>
-          <a :href="GITHUB_TOKEN_CREATE_URL" target="_blank" rel="noopener">
-            生成最小权限 Token ↗
-          </a>
-        </div>
-        <p class="token-tip">
-          创建 Fine-grained Token 时：Repository access 仅选 <b>Caiyingao/fund-quant</b>，Repository permissions 仅给 <b>Contents: Read and write</b>。
-        </p>
-        <div class="token-row">
-          <input
-            v-model="tokenInput"
-            type="password"
-            autocomplete="off"
-            placeholder="粘贴 github_pat_... 后点保存"
-          />
-          <button type="button" class="btn-teal-sm" :disabled="syncing" @click="saveToken">
-            {{ syncing ? '连接中…' : '保存并连接' }}
+  <section class="editor-page" aria-label="编辑持仓">
+    <section class="panel overview">
+      <div class="summary">
+        <div class="summary-top">
+          <h1>{{ publicView ? '公开基准市值' : '本机持仓市值' }}（元）</h1>
+          <button type="button" class="connection" :class="{ connected: portfolio }" @click="settings?.showModal()">
+            <span aria-hidden="true"></span>{{ portfolio ? '本机备份' : '导入持仓' }}<ChevronRight :size="14"/>
           </button>
-          <button v-if="hasToken" type="button" class="btn-ghost" :disabled="syncing" @click="$emit('fetchRemote')">
-            <RefreshCw :size="13" :class="{ spin: syncing }" />重新测试
-          </button>
-          <button v-if="hasToken" type="button" class="btn-danger-ghost" @click="clearToken">清除</button>
         </div>
-        <p v-if="syncError" role="alert" class="token-status err">✗ {{ syncError }}</p>
-        <p v-else-if="syncMessage" role="status" class="token-status ok">
-          {{ syncState === 'connected' ? '✓ ' : '' }}{{ syncMessage }}
-        </p>
+        <strong class="total">{{ money(publicView ? totals.reference : totals.amount) }}</strong>
+        <p v-if="publicView" class="base-notice">基准只展示市值。请导入备份或校准实际持仓。</p>
+        <div v-else class="stats-line">
+          <div>估算总成本<b>{{ money(totals.cost) }}</b></div>
+          <div>累计盈亏 <span v-if="totals.ret !== null">{{ pct(totals.ret, 1) }}</span>
+            <b :class="totals.profit < 0 ? 'loss' : 'gain'">{{ signedMoney(totals.profit) }}</b>
+          </div>
+        </div>
+      </div>
+      <div class="pool">
+        <label for="cash"><Wallet :size="17"/>现金池</label>
+        <div class="amount-field">
+          <span>¥</span>
+          <input id="cash" v-model="cashPoolInput" type="number" min="0" step="0.01" inputmode="decimal" aria-label="现金池余额（元）"/>
+        </div>
+        <button class="secondary" type="button" @click="saveEntry() && showToast('现金池已保存')">保存余额</button>
+      </div>
+    </section>
+    <div v-if="storageError || toast" class="feedback" role="status">{{ storageError || toast }}</div>
+    <nav class="panel funds" aria-label="选择编辑的基金">
+      <h2>我的基金 <small>{{ funds.length }} 只</small></h2>
+      <button v-for="r in rows" :key="r.fund.code" type="button" :aria-pressed="fund.code === r.fund.code"
+        @click="selectedCode = r.fund.code">
+        <span><strong>{{ r.name }}</strong><small>{{ r.fund.code }}</small></span>
+        <b>{{ r.publicOnly ? '基准 ' + money(r.fund.referenceValue) : money(r.holding.amount) }}</b>
+        <ChevronRight :size="16"/>
+      </button>
+    </nav>
+
+    <article v-if="fund && draft && current" class="panel editor">
+      <div class="fund-title">
+        <h2>{{ current.name }}</h2>
+        <span v-if="!current.publicOnly" class="badge" :class="'v-' + current.verdict">{{ current.verdictLabel }}</span>
+        <label class="picker">
+          <span>切换基金</span><ChevronDown :size="16"/>
+          <select v-model="selectedCode" aria-label="切换基金">
+            <option v-for="r in rows" :key="r.fund.code" :value="r.fund.code">{{ r.name }} · {{ r.fund.code }}</option>
+          </select>
+        </label>
+      </div>
+      <p class="metadata">{{ fund.code }}　{{ fund.latest.slice(5) }} 净值 {{ price(last(fund)[1]) }} · {{ pending ? '交易待确认' : current.holding.shares ? '持有中' : '暂无持仓' }}</p>
+      <p v-if="current.publicOnly" class="hint">公开基准 {{ money(fund.referenceValue) }} · 尚未录入本机持仓</p>
+      <div v-else class="position">
+        <div>持有金额<b>{{ money(current.holding.amount) }}</b></div>
+        <div>持有份额<b>{{ current.holding.shares.toFixed(2) }}</b></div>
+        <div v-if="current.holding.uncertainShares">原份额费率<b>0～0.5%</b></div>
+        <div v-else>免赎回费份额<b>{{ current.holding.freeShares.toFixed(2) }}</b></div>
       </div>
 
-      <div class="hero-actions">
-        <button class="btn-primary" :disabled="!hasToken || syncing" @click="submitCalibration()">
-          <CloudUpload :size="15" />{{ syncing ? '正在提交 GitHub…' : '提交全部修改（含现金池）到 GitHub' }}
-        </button>
-        <button class="btn-ghost" @click="copyJson">
-          <Check v-if="copied" :size="14" /><Copy v-else :size="14" />
-          {{ copied ? '已复制 JSON' : '复制 JSON（备用）' }}
-        </button>
-        <a class="btn-ghost" :href="GITHUB_EDIT_URL" target="_blank" rel="noopener">
-          网页手改 holdings.json <ExternalLink :size="13" />
-        </a>
-        <a class="btn-ghost" :href="GITHUB_ACTIONS_URL" target="_blank" rel="noopener">
-          查看 Actions 部署 <ExternalLink :size="13" />
-        </a>
+      <p v-if="openingPeriod" class="hint">自 {{ TRACKING_START }} 开始跟踪。{{ openingPeriod }}新增份额单独计时。</p>
+      <div v-if="pending" class="operation pending">
+        <strong>{{ pending.side === 'buy' ? '定投' : '减仓' }}待确认 · {{ money(pending.amount) }}</strong>
+        <p class="hint">登记于 {{ pending.day }}。收到支付宝确认后再入账。</p>
+        <div class="fields">
+          <label>实际金额（元）<input type="number" min="0" step="0.01" inputmode="decimal" v-model="draft.quickAmount[pending.side]" :placeholder="String(pending.amount)"/></label>
+          <label>实际确认份额<input type="number" min="0" step="0.01" inputmode="decimal" v-model="draft.confirmedShares" placeholder="按成交记录填写"/></label>
+          <label>确认日<input type="date" v-model="draft.confirmDay" :min="pending.day" :max="beijingDay()"/></label>
+        </div>
+        <p class="hint">{{ pending.side === 'buy' ? '确认时优先扣现金池，不足部分视作外部投入。' : '按实际份额扣减，赎回款不自动转入现金池。' }}</p>
+        <button type="button" class="primary" @click="confirmOrder">确认入账</button>
+        <button type="button" class="secondary" @click="cancelPending">撤销本机记录</button>
       </div>
-
-      <p v-if="syncError" role="alert" class="toast toast-err">{{ syncError }}</p>
-      <p v-else-if="lastCommit" role="status" class="toast">
-        已提交到 GitHub（<a :href="lastCommit.url" target="_blank" rel="noopener">{{ lastCommit.sha }}</a> · {{ lastCommit.at }}），Actions 约 1 分钟后更新 <code>report.json</code>。
-        <button class="inline-refresh" @click="$emit('refreshReport')">刷新报告</button>
-      </p>
-      <p v-else-if="toast" role="status" class="toast">{{ toast }}</p>
-    </div>
-
-    <div class="fund-editor-grid">
-      <article v-for="fund in funds" :key="fund.code" class="panel fund-editor-card">
-        <div class="card-head">
-          <div>
-            <small>
-              {{ fund.code }} · 净值 {{ price(last(fund)[1]) }} · 状态 {{ rowMap[fund.code]?.state }}
-              <template v-if="rowMap[fund.code]?.holding.lots.length">
-                · {{ rowMap[fund.code].holding.lots.length }} 批次（免赎回费 {{ rowMap[fund.code].holding.freeShares.toFixed(0) }} 份）
-              </template>
-            </small>
-            <h2>{{ rowMap[fund.code]?.name ?? fund.name }}</h2>
-          </div>
-          <span v-if="rowMap[fund.code]" class="badge" :class="'v-' + rowMap[fund.code].verdict">
-            {{ rowMap[fund.code].verdictLabel }}
-          </span>
+      <template v-else>
+        <div class="switch" role="group" aria-label="编辑方式">
+          <button v-for="mode in modes" :key="mode.key" type="button" :class="mode.key"
+            :aria-pressed="mode.key === (calibrating ? 'calibrate' : side)" @click="chooseMode(mode.key)">{{ mode.label }}</button>
+        </div>
+        <div v-if="!calibrating" :key="fund.code + side" class="operation">
+          <label>{{ side === 'buy' ? '定投金额' : '减仓金额' }}（元）
+            <input v-model="draft.quickAmount[side]" type="number" step="0.01" min="0" inputmode="decimal" placeholder="0.00"/>
+          </label>
+          <p class="hint">在支付宝提交后登记。确认前不改份额或成本，同一只基金暂停新建议。</p>
+          <button class="primary" type="button" :class="{ redeem: side === 'sell' }" @click="recordPending">已提交，记为待确认</button>
         </div>
 
-        <div v-if="drafts[fund.code]" class="quick-box">
-          <div class="quick-label">方式 1 · 随机定投 / 减仓（自动记入份额批次与周期冷却，并扣减现金池）</div>
-          <div class="quick-row">
-            <div class="seg">
-              <button
-                type="button"
-                :class="{ active: drafts[fund.code].quickType === 'buy' }"
-                @click="drafts[fund.code].quickType = 'buy'"
-              >
-                <Plus :size="13" />追加定投
-              </button>
-              <button
-                type="button"
-                :class="{ active: drafts[fund.code].quickType === 'sell', sell: drafts[fund.code].quickType === 'sell' }"
-                @click="drafts[fund.code].quickType = 'sell'"
-              >
-                <Minus :size="13" />减仓卖出
-              </button>
-            </div>
-            <input
-              v-model="drafts[fund.code].quickAmount"
-              type="number"
-              step="0.01"
-              min="0"
-              inputmode="decimal"
-              placeholder="输入本次随机金额（元）"
-              class="quick-amt"
-            />
-            <input
-              v-model="drafts[fund.code].quickNav"
-              type="number"
-              step="0.0001"
-              min="0.0001"
-              inputmode="decimal"
-              title="成交净值（默认最新确认净值）"
-              class="quick-nav"
-            />
-            <button
-              type="button"
-              class="btn-teal-sm"
-              :disabled="!hasToken || syncing"
-              @click="submitQuick(fund)"
-            >
-              记账并提交
-            </button>
+        <div v-else :key="'calibrate-' + fund.code" class="operation">
+          <div class="fields">
+            <label>
+              <span>持有金额（元）</span>
+              <input v-model="draft.amount" type="number" min="0" step="0.01" inputmode="decimal" @input="onAmountOrRetChange(fund.code)"/>
+            </label>
+            <label>
+              <span>持有收益率（%）</span>
+              <input v-model="draft.returnPct" type="number" step="0.01" min="-99" max="999" inputmode="decimal" @input="onAmountOrRetChange(fund.code)"/>
+            </label>
+            <label>
+              <span>持有收益（元）</span>
+              <input v-model="draft.profit" type="number" step="0.01" inputmode="decimal" @input="onProfitChange(fund.code)"/>
+            </label>
+            <label>
+              <span>预留加仓金（元）</span>
+              <input v-model="draft.extraCash" type="number" min="0" step="100" inputmode="decimal"/>
+            </label>
           </div>
+          <div class="fields">
+            <label>实际总份额<input v-model="draft.calibratedShares" type="number" min="0" step="0.01" inputmode="decimal"/></label>
+            <label v-if="Number(draft.calibratedShares) > current.holding.shares">新增份额确认日<input v-model="draft.addedDay" type="date" :max="beijingDay()"/></label>
+            <label v-if="openingPeriod">原份额确认日<input v-model="draft.openingDay" type="date" :max="beijingDay()"/></label>
+          </div>
+          <p class="hint">仅校准这一只。市值按实际份额和最新净值计算，成本按填写金额与收益计算。</p>
+          <button class="primary" type="button" @click="submitCalibration">保存本机校准</button>
+          <details class="reset"><summary>清零持仓</summary>
+            <button class="danger" type="button" @click="clearPosition">清零{{ current.name }}</button>
+          </details>
         </div>
+      </template>
+      <p v-if="pendingTotal" class="hint">待确认定投共 {{ money(pendingTotal) }}，已预留预算。</p>
+      <p class="notice">仅在此浏览器记账，不会下单或上传。换设备前请导出备份。</p>
+    </article>
 
-        <div v-if="drafts[fund.code]" class="calib-box">
-          <div class="calib-head">
-            <span>方式 2 · 照支付宝持仓校准（保留武装状态与未满期批次）</span>
-            <span class="shares-hint">约 {{ rowMap[fund.code]?.holding.shares.toFixed(2) }} 份</span>
-          </div>
-          <div class="calib-fields">
-            <label>
-              <span>当前持有金额 (元)</span>
-              <input
-                v-model="drafts[fund.code].amount"
-                type="number"
-                step="0.01"
-                min="0"
-                inputmode="decimal"
-                @input="onAmountOrRetChange(fund.code)"
-              />
-            </label>
-            <label>
-              <span>持有收益率 (%)</span>
-              <input
-                v-model="drafts[fund.code].returnPct"
-                type="number"
-                step="0.01"
-                min="-99"
-                max="999"
-                inputmode="decimal"
-                @input="onAmountOrRetChange(fund.code)"
-              />
-            </label>
-            <label>
-              <span>持有收益 (元，与收益率联动)</span>
-              <input
-                v-model="drafts[fund.code].profit"
-                type="number"
-                step="0.01"
-                inputmode="decimal"
-                @input="onProfitChange(fund.code)"
-              />
-            </label>
-            <label>
-              <span>盈利期预留加仓金 (元)</span>
-              <input
-                v-model="drafts[fund.code].extraCash"
-                type="number"
-                step="100"
-                min="0"
-                inputmode="decimal"
-              />
-            </label>
-          </div>
-          <div class="calib-actions">
-            <button type="button" class="btn-link" :disabled="!hasToken || syncing" @click="clearPosition(fund)">
-              清零为空仓
-            </button>
-            <button type="button" class="btn-save-sm" :disabled="!hasToken || syncing" @click="submitCalibration(fund)">
-              提交此只到 GitHub
-            </button>
-          </div>
-        </div>
-      </article>
-    </div>
+    <dialog ref="settings" aria-labelledby="sync-title">
+      <div class="dialog-top">
+        <h2 id="sync-title">本机持仓备份</h2>
+        <button class="icon" type="button" aria-label="关闭设置" @click="settings?.close()"><X :size="18"/></button>
+      </div>
+      <p>数据仅存此浏览器，清除网站数据会丢失记录。备份含个人金额和交易信息，请妥善保存。</p>
+      <input ref="picker" hidden type="file" accept=".json,application/json" @change="importBackup"/>
+      <div class="auth-actions">
+        <button class="primary" type="button" :disabled="importing" @click="picker?.click()">
+          <Upload :size="16"/>{{ importing ? '读取中…' : '导入 JSON' }}
+        </button>
+        <button class="secondary" type="button" :disabled="!portfolio" @click="downloadBackup"><Download :size="16"/>导出备份</button>
+      </div>
+      <p v-if="importing" role="status">正在读取本机备份，请留意系统的文件访问提示。</p>
+      <p v-else-if="storageError" role="alert">{{ storageError }}</p>
+    </dialog>
   </section>
 </template>
 
 <style scoped>
-.editor-page { margin-top: 20px; display: grid; gap: 18px; }
-.editor-hero { padding: 20px 24px; }
-.hero-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
-.back-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--teal);
-  padding: 6px 11px;
-  border-radius: 9px;
-  background: #e7f4ee;
+.base-notice { margin-top: 12px; font-size: 12px; color: #d3e9dd; }
+.fields + .fields { margin-top: 12px; }
+.operation label { font-size: 13px; color: #3a5149; font-weight: 550; }
+.operation label > input { margin-top: 5px; }
+.pending { display: grid; gap: 10px; }
+.pending strong { color: var(--teal); }
+input[hidden] { display: none; }
+.fields input[type=date] { min-width: 0; max-width: 100%; }
+.editor-page {
+  display:grid;grid-template-columns:minmax(310px, .8fr) minmax(0, 1.35fr);
+  align-items:start;gap:18px;margin:20px auto 0;max-width:1060px;
+  padding-bottom:env(safe-area-inset-bottom)
 }
-.back-btn:hover { background: #d6ece2; }
-.sync-pill {
-  font-size: 12px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: #fff3df;
-  color: #8f5306;
+.editor-page :where(button, label, input, select, div, h2) {min-width:0}
+.editor-page button, .tools a {min-height:44px}
+.editor-page button:disabled {opacity:.52;cursor:wait}
+.overview,.feedback {grid-column:1/-1}
+.overview {display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+.summary {
+  color:#f6fff9;padding:18px 24px 22px;position:relative;isolation:isolate;overflow:hidden;
+  background:linear-gradient(118deg,#103d36 12%,#0e594a 88%,#146951)
 }
-.sync-pill.custom { background: #dff5eb; color: #06694e; font-weight: 600; }
-.sync-pill.err { background: #ffece9; color: #b4281b; font-weight: 600; }
-.token-status {
-  margin-top: 9px;
-  font-size: 12.5px;
-  font-weight: 560;
-  padding: 7px 10px;
-  border-radius: 8px;
+.summary::after {
+  content:'';position:absolute;z-index:-1;inset:0;pointer-events:none;
+  background:repeating-radial-gradient(ellipse 54% 119% at 125% -10%,transparent 0 9px,#bdecc519 10px,transparent 11px)
 }
-.token-status.ok { background: #dff5eb; color: #06684d; }
-.token-status.err { background: #ffece9; color: #b4281b; }
-.hero-body {
-  display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
-  gap: 18px;
-  align-items: center;
-  margin-top: 14px;
+.summary-top,.connection,.pool label,.pool .amount-field,.primary,.secondary,.danger,
+.dialog-top,.auth-actions,.tools a,.tools button,.fund-title {display:flex;align-items:center;gap:7px}
+.summary-top,.dialog-top {justify-content:space-between}
+h1 {font-size:14px;font-weight:500;color:#d3e9dd}
+.editor-page .connection {
+  min-height:40px;border-radius:24px;padding:0 10px 0 13px;color:#f1faf5;
+  background:#ffffff14;font-size:12px;gap:5px
 }
-h1 { font-size: 22px; font-weight: 680; letter-spacing: -.3px; }
-.hero-desc { font-size: 13px; color: var(--soft); margin-top: 6px; line-height: 1.65; }
-.hero-desc code, .toast code {
-  font-size: 12px;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: #edf3f0;
-  color: var(--ink);
+.connection span {height:7px;width:7px;border-radius:50%;background:#f5c47e}
+.connection.connected span {background:#b9ee9f}
+.connection.error span {background:#ffa094}
+.total {font-size:32px;line-height:1.15;letter-spacing:-.6px;font-weight:630;overflow-wrap:anywhere}
+.stats-line,.position,.fields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.stats-line {margin-top:16px;color:#cce4db;font-size:13px}
+.stats-line div+div {padding-left:18px;border-left:1px solid #ffffff33}
+.stats-line span {white-space:nowrap}
+.stats-line b,.position b {display:block;font-size:17px;margin-top:2px;font-weight:600;overflow-wrap:anywhere}
+.stats-line b {color:white}
+.stats-line .loss {color:#b9efcf}
+.stats-line .gain {color:#ffd0a5}
+.pool {
+  display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;
+  align-items:center;align-content:center;padding:24px
 }
-.hero-stats {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  padding: 13px 15px;
-  border-radius: 13px;
-  background: #f5faf7;
-  border: 1px solid var(--line);
+.pool.offline .amount-field {grid-column:1/-1}
+.pool label {grid-column:1/-1;font-size:15px;font-weight:620}
+.amount-field,input {
+  font:500 16px/1.4 'Avenir Next','PingFang SC',sans-serif;color:var(--ink);
+  border:1px solid #ccdcd4;background:#fff;min-height:46px;width:100%;border-radius:10px;
+  padding:9px 11px;scroll-margin-block:82px
 }
-.hero-stats span { display: block; font-size: 11.5px; color: var(--soft); }
-.hero-stats strong { display: block; font-size: 16.5px; font-weight: 650; margin-top: 2px; }
-.hero-stats small { margin-left: 4px; font-size: 12px; font-weight: 550; }
-.pool-input-wrap { margin-top: 3px; }
-.pool-input-wrap input { padding: 5px 8px; font-size: 14px; font-weight: 620; }
-
-.token-box {
-  margin-top: 14px;
-  padding: 13px 15px;
-  border-radius: 12px;
-  background: #f6faf8;
-  border: 1px solid #d9e7e0;
+.amount-field {padding:0 11px}
+.amount-field span {color:var(--soft)}
+.amount-field input {flex:1;border:0;min-height:42px;padding:0;outline:none}
+input:focus,.amount-field:focus-within {outline:2px solid var(--teal);outline-offset:-1px}
+.amount-field input:focus {outline:none}
+input::placeholder {color:#81958c}
+.secondary,.primary,.danger {justify-content:center;padding:9px 15px;border-radius:10px;font-size:14px;font-weight:600}
+.primary {width:100%;background:var(--teal);color:white;font-size:15px;min-height:46px}
+.primary.redeem {background:#b54031}
+.secondary {background:#e6f3ed;color:#09634e}
+.danger {background:#fff0ec;color:#af3727}
+.feedback {padding:12px 15px;background:#e2f4ea;border-radius:10px;color:#075e49;font-size:13px}
+.feedback.error {background:#ffebe7;color:#9e3223}
+.feedback a,.feedback button {font-weight:650;text-decoration:underline}
+.feedback,dialog,code {overflow-wrap:anywhere}
+.funds h2 {display:flex;justify-content:space-between;align-items:center;padding:18px 20px;font-size:16px}
+.funds button {
+  display:grid;grid-template-columns:minmax(0,1fr) auto 15px;align-items:center;gap:8px;
+  width:100%;text-align:left;padding:15px 18px;border-top:1px solid var(--line)
 }
-.token-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: 12.5px;
-  font-weight: 620;
+.funds button[aria-pressed=true] {background:#eaf6ef;box-shadow:inset 3px 0 var(--teal);color:#095c4c}
+.funds strong,.funds b {font-size:14px;font-weight:600}
+.funds small {display:block;font-weight:450}
+.editor {padding:22px 24px}
+.fund-title {flex-wrap:wrap;gap:8px}
+.fund-title h2 {font-size:20px}
+.badge {font-size:12px;border-radius:6px;padding:3px 7px;font-weight:600}
+.picker {display:none}
+.metadata {font-size:12px;color:var(--soft);margin-top:4px}
+.position {
+  grid-template-columns:1.2fr 1fr 1fr;margin:16px 0 20px;
+  font-size:13px;color:var(--soft);background:#f5f8f6;border-radius:10px;padding:14px
 }
-.token-head span { display: inline-flex; align-items: center; gap: 6px; }
-.token-head a { color: var(--teal); font-weight: 600; }
-.token-tip { font-size: 12px; color: var(--soft); margin: 5px 0 9px; line-height: 1.55; }
-.token-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.token-row input { flex: 1; min-width: 0; }
-
-.hero-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 14px;
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
+.position b {font-size:16px;color:var(--ink)}
+.switch {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-radius:12px;padding:4px;gap:3px;background:#edf2ef}
+.switch button {display:block;border-radius:9px;font-size:14px;font-weight:550;color:#51645d}
+.switch button[aria-pressed=true] {background:white;box-shadow:0 1px 5px #173b2b1a;color:#05634f;font-weight:650}
+.switch .sell[aria-pressed=true] {color:#b4392e}
+.operation {margin-top:18px}
+.fields {gap:15px}
+.fields label span,dialog label span {display:block;font-size:13px;color:#3a5149;font-weight:550;margin-bottom:6px}
+.hint,.notice {font-size:12px;line-height:1.65;color:var(--soft)}
+.hint {margin:11px 0 15px}
+.notice {text-align:center;margin-top:11px}
+.reset {margin-top:8px;font-size:13px}
+.reset summary {padding:10px 0;color:#864b40}
+dialog {padding:0 20px 18px;max-height:86dvh}
+.dialog-top {background:white;position:sticky;top:0;padding:12px 0;border-bottom:1px solid var(--line)}
+.dialog-top h2 {font-size:17px}
+.auth-actions {margin-top:10px;flex-wrap:wrap}
+.auth-actions .primary {flex:1 1 102px;font-size:14px;padding-inline:8px}
+.auth-actions button {padding-inline:11px}
+.tools {display:grid;border-top:1px solid var(--line);padding-top:9px}
+.tools button:first-child {flex-direction:row-reverse}
+.tools a,.tools button {justify-content:space-between;font-size:14px;font-weight:550;color:var(--teal)}
+@media(hover:hover){
+  .primary:hover,.secondary:hover,.connection:hover {filter:brightness(.94)}
+  .funds button:hover {background:#f0f8f3}
 }
-.btn-primary, .btn-ghost, .btn-danger-ghost, .btn-teal-sm, .btn-save-sm {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  border-radius: 9px;
-  font-size: 13px;
-  font-weight: 580;
+@media(max-width:960px){
+  .editor-page {grid-template-columns:minmax(0,1fr);gap:12px;margin-top:12px}
+  .overview {grid-template-columns:minmax(0,1fr)}
+  .summary {padding:12px 18px 16px}
+  .total {font-size:29px}
+  .stats-line {margin-top:13px;font-size:12px}
+  .stats-line b {font-size:16px}
+  .pool {padding:11px 16px;grid-template-columns:auto minmax(0,1fr) auto;gap:10px}
+  .pool.offline .amount-field {grid-column:2/-1}
+  .pool label {grid-column:auto;font-size:14px}
+  .funds {display:none}
+  .editor {padding:16px}
+  .fund-title {position:relative;padding-right:93px;min-height:30px}
+  .fund-title h2 {font-size:17px}
+  .picker {
+    display:flex;align-items:center;gap:3px;position:absolute;right:0;top:-6px;
+    min-height:44px;font-size:13px;font-weight:600;color:var(--teal)
+  }
+  .picker select {position:absolute;inset:0;opacity:0;width:100%;height:100%;font-size:16px;cursor:pointer}
+  .picker:focus-within {outline:2px solid var(--teal);outline-offset:2px;border-radius:6px}
+  .metadata {margin-top:2px}
+  .position {font-size:12px;gap:8px;padding:11px 10px;margin:12px 0 14px}
+  .position b {font-size:15px}
+  .operation {margin-top:14px}
+  .fields {gap:11px}
+  .fields label span {font-size:12.5px}
+  .hint {margin:9px 0 12px}
+  .switch {padding:3px}
+  .switch button {font-size:13px}
+  dialog {margin:auto 0 0;max-width:none;width:100%;padding:0 18px calc(16px + env(safe-area-inset-bottom));border-radius:18px 18px 0 0}
 }
-button:disabled { opacity: .48; cursor: not-allowed; }
-.btn-primary { padding: 8px 15px; background: var(--teal); color: white; }
-.btn-primary:hover:not(:disabled) { background: #085c4c; }
-.btn-ghost { padding: 8px 13px; background: var(--paper); color: var(--ink); }
-.btn-ghost:hover:not(:disabled) { background: #e3efe8; }
-.btn-danger-ghost { padding: 8px 12px; background: #fff1ef; color: #b4281b; }
-.btn-danger-ghost:hover { background: #ffe2de; }
-
-.toast {
-  margin-top: 11px;
-  font-size: 12.5px;
-  color: #06684d;
-  background: #e3f7ee;
-  padding: 8px 12px;
-  border-radius: 8px;
-  line-height: 1.55;
+@media(max-width:420px){
+  .editor-page {gap:10px;margin-top:9px}
+  .editor,.pool {padding-inline:13px}
+  .summary {padding:10px 15px 14px}
+  .stats-line div+div {padding-left:12px}
+  .stats-line b {font-size:15px}
+  .pool {gap:8px}
+  .secondary {font-size:13px;padding-inline:10px}
+  .position b {font-size:14px}
+  .fund-title {padding-right:82px;gap:5px}
+  .fund-title h2 {font-size:16px}
+  .badge {font-size:11px}
+  .fields {gap:10px}
 }
-.toast a { text-decoration: underline; font-weight: 600; }
-.toast-err { color: #a7281c; background: #ffece9; }
-.inline-refresh {
-  margin-left: 8px;
-  padding: 2px 8px;
-  border-radius: 6px;
-  background: white;
-  color: var(--teal);
-  font-weight: 600;
-  font-size: 12px;
-}
-
-.fund-editor-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-.fund-editor-card { padding: 18px 20px; display: grid; gap: 13px; align-content: start; }
-.card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
-.card-head h2 { font-size: 17.5px; margin-top: 2px; }
-.badge {
-  display: inline-flex;
-  font-size: 12px;
-  font-weight: 650;
-  padding: 4px 9px;
-  border-radius: 7px;
-  white-space: nowrap;
-}
-
-.quick-box { padding: 12px; border-radius: 12px; background: #eef7f3; border: 1px solid #d5e8df; }
-.quick-label { font-size: 12px; font-weight: 620; color: #154e41; margin-bottom: 8px; }
-.quick-row { display: grid; grid-template-columns: auto minmax(0, 1.35fr) 88px auto; gap: 7px; align-items: center; }
-.seg { display: inline-flex; background: white; border: 1px solid #cde0d6; border-radius: 8px; padding: 2px; }
-.seg button {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  font-size: 12px;
-  padding: 5px 8px;
-  border-radius: 6px;
-  color: var(--soft);
-  white-space: nowrap;
-}
-.seg button.active { background: var(--teal); color: white; font-weight: 600; }
-.seg button.active.sell { background: #c43a2b; color: white; }
-.btn-teal-sm { padding: 8px 12px; background: var(--teal); color: white; white-space: nowrap; }
-.btn-teal-sm:hover:not(:disabled) { background: #085c4c; }
-
-.calib-box { padding: 12px; border-radius: 12px; background: #f8fbf9; border: 1px solid var(--line); }
-.calib-head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 600; color: var(--ink); margin-bottom: 9px; }
-.shares-hint { color: var(--soft); font-weight: 500; }
-.calib-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
-label span { display: block; font-size: 11.5px; color: var(--soft); margin-bottom: 4px; }
-input {
-  width: 100%;
-  padding: 7px 9px;
-  border-radius: 8px;
-  border: 1px solid #cddad3;
-  background: white;
-  font: inherit;
-  font-size: 13.5px;
-  color: var(--ink);
-}
-input:focus { outline: 2px solid var(--teal); border-color: var(--teal); }
-.calib-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; }
-.btn-link { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--soft); padding: 4px 6px; border-radius: 6px; }
-.btn-link:hover:not(:disabled) { color: #b4281b; background: #fff0ee; }
-.btn-save-sm { padding: 6px 12px; background: #e4f2eb; color: #085e4d; font-size: 12.5px; }
-.btn-save-sm:hover:not(:disabled) { background: #d3eadf; }
-
-@media (max-width: 960px) { .hero-body, .fund-editor-grid { grid-template-columns: 1fr; } }
-@media (max-width: 580px) {
-  .editor-hero, .fund-editor-card { padding: 14px; }
-  .quick-row { grid-template-columns: 1fr 1fr; }
-  .seg { grid-column: 1 / -1; justify-content: stretch; }
-  .seg button { flex: 1; justify-content: center; }
-  .quick-amt { grid-column: 1 / -1; }
-  .calib-fields { grid-template-columns: 1fr; }
+@media(max-width:360px){
+  .pool label svg {display:none}
+  .fund-title h2 {font-size:15px}
+  .stats-line b,.position b {font-size:13px}
+  .stats-line span {font-size:11px}
+  .position {padding-inline:7px;gap:4px}
+  .switch button {font-size:12px}
+  .fields label span {font-size:12px}
+  .fields input {padding-inline:7px}
 }
 </style>

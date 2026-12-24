@@ -49,6 +49,15 @@ jobs:
         env:
           SCHEDULE: ${{ github.event.schedule }}
         run: python backend/intraday.py
+      - name: Reject private data before building
+        run: |
+          test -z "$(find frontend/public -type f ! -name report.json ! -name favicon.ico -print -quit)"
+          test -z "$(find backend -name 'holdings.local*.json' -print -quit)"
+          jq -e 'keys == ["navDate", "values"] and (.navDate | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")) and
+            (.values | keys == ["007491","016874","017470","020900","024481"] and all(.[]; type == "number" and . > 0))' backend/holdings.json
+          jq -e '.scope == "market-only" and
+            (.funds | length == 5 and all(.[]; (.referenceValue | type == "number") and .referenceDate <= .latest)) and
+            ([.. | objects | keys[] | select(test("^(holding|lots|cost|shares|cashPool|poolDraws|holdingsNote|allocation|advice|pendingOrders|suggestedAmount|returnPct|netReturnPct|profit|netProfit|extraCash|confirmDate|heldBy|peakProfit|episode)$"))] | length == 0)' frontend/public/report.json
       - run: npm run build
         working-directory: frontend
       - name: Export compact reminder payload

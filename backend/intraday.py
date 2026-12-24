@@ -12,7 +12,7 @@ import numpy as np
 import requests
 from xalpha.cons import opendate
 
-from report import FUNDS, ROOT, TZ, analyze_lots, evaluate_action, parse_iso_date
+from report import FUNDS, ROOT, TZ, parse_iso_date
 
 PUBLIC = ROOT / "frontend/public"
 BASKET = ("sh515880", "sh588200", "sz159995", "sh515260", "sz159915", "sh510300", "sh512100")
@@ -342,73 +342,6 @@ def fit(fund, prices, quarters, tail_errors):
     )
 
 
-def decide_holding(fund, move, eval_day):
-    """Evaluate 3-state fee-aware decision under today's tentative move."""
-    series = fund["series"]
-    nav = series[-1][1] * (1 + move / 100)
-    fast = (sum(r[1] for r in series[-19:]) + nav) / 20
-    slow = (sum(r[1] for r in series[-59:]) + nav) / 60
-    ma20_5d = series[-5][2] if len(series) >= 5 else series[0][2]
-    ma20_streak = 0
-    if nav > fast:
-        ma20_streak = 1
-        for r in reversed(series[-4:]):
-            if not (r[1] > r[2]):
-                break
-            ma20_streak += 1
-    full_streak = 0
-    if nav > fast > slow:
-        full_streak = 1
-        for r in reversed(series[-4:]):
-            if not (r[1] > r[2] > r[3]):
-                break
-            full_streak += 1
-    down_streak = 0
-    if fast <= slow:
-        down_streak = 1
-        for r in reversed(series[-4:]):
-            if not (r[2] <= r[3]):
-                break
-            down_streak += 1
-
-    ep_id = int(fund.get("episodeId", 0))
-    if nav > fast and not (series[-1][1] > series[-1][2]):
-        ep_id += 1
-
-    holding = fund.get("holding") or {}
-    lots = holding.get("lots") or []
-    lot_metrics = analyze_lots(fund["code"], lots, nav, eval_day)
-    vol = fund.get("volatility") or {}
-    result = evaluate_action(
-        nav=nav,
-        ma20=fast,
-        ma60=slow,
-        ma20_5d_ago=ma20_5d,
-        ma20_streak=ma20_streak,
-        full_streak=full_streak,
-        down_streak=down_streak,
-        sigma20_pct=vol.get("sigma20"),
-        vol_regime=vol.get("regime"),
-        shares=lot_metrics["shares"],
-        cost=lot_metrics["cost"],
-        net_profit=lot_metrics["netProfit"],
-        net_return_pct=lot_metrics["netReturnPct"],
-        armed=bool(holding.get("armed", False)),
-        peak_profit=float(holding.get("peakProfit", 0.0)),
-        half_done=bool(holding.get("halfDone", False)),
-        episode_id=ep_id,
-        saved_episode=holding.get("episode"),
-        eval_day=eval_day,
-        free_shares=lot_metrics["freeShares"],
-        fee05_shares=lot_metrics["fee05Shares"],
-        fee15_shares=lot_metrics["fee15Shares"],
-        fee15_unlock=lot_metrics["fee15UnlockDate"],
-        extra_cash=float(holding.get("extraCash", 0.0)),
-        locked=bool(fund.get("locked", False)),
-    )
-    return result["action"], result["tone"], result["reason"]
-
-
 def assess(fund, model, prices, ticks, now, session):
     code = fund["code"]
     item = dict(
@@ -480,13 +413,7 @@ def assess(fund, model, prices, ticks, now, session):
     if item["quality"] == "低":
         item["reason"] = "历史拟合误差较大"
     else:
-        band = diagnostics["band"]
-        eval_day = now.date().isoformat()
-        signal, tone, reason = decide_holding(fund, move, eval_day)
-        if any(decide_holding(fund, move + delta, eval_day)[0] != signal for delta in (-band, band)):
-            item["reason"] = f"估算涨跌 {move:+.2f}%（保守误差带 ±{band:.2f}%）跨越触发边界，请结合临界值人工核对"
-        else:
-            item.update(signal=signal, tone=tone, reason=reason)
+        item.update(signal="估算有效", tone="hold", reason="仅含行情，个人决策在本机计算")
     return item, move
 
 
@@ -517,6 +444,8 @@ def window(now):
 
 def publish():
     report = json.loads((PUBLIC / "report.json").read_text(encoding="utf8"))
+    if report.get("scope") != "market-only":
+        raise ValueError("请先重新生成公开行情报告")
     funds = report["funds"]
     if [f["code"] for f in funds] != list(FUNDS):
         raise ValueError("基金列表不匹配")

@@ -8,11 +8,10 @@ import {
   type Fund,
   type HoldingData,
   type HoldingState,
-  type PoolDraw,
   type Pulse,
   type Snapshot,
 } from './report'
-import { analyzeLots, resolveUserHolding, type HoldingsFile } from './portfolio'
+import { analyzeLots, resolveUserHolding, TRACKING_START, type HoldingsFile } from './portfolio'
 
 const ARM_RETURN_PCT = 10.0
 const SAFE_FLOOR_PCT = 3.0
@@ -79,7 +78,7 @@ export function evaluateAction(params: {
   const sellLotNote = () => {
     const parts: string[] = []
     if (freeShares > 0) parts.push(`免赎回费 ${freeShares.toFixed(2)} 份`)
-    if (fee05Shares > 0) parts.push(`0.5%档 ${fee05Shares.toFixed(2)} 份`)
+    if (fee05Shares > 0) parts.push(`按最高 0.5% 估算 ${fee05Shares.toFixed(2)} 份`)
     if (fee15Shares > 0) {
       parts.push(`1.5%档 ${fee15Shares.toFixed(2)} 份暂不卖${fee15Unlock ? `（${fee15Unlock} 满7天后再卖）` : '（满7天后再卖）'}`)
     }
@@ -390,7 +389,9 @@ export function market(pulse: Pulse | undefined, now: number, failed: boolean) {
     const end = Date.parse(row.expires ?? '')
     const timely = current && stamp <= generated && generated - stamp <= 180000 &&
       now < end && end - stamp <= 600000
-    const live = timely && row.quality !== '低' && row.estMove !== null && row.estMove !== undefined
+    const live = timely && row.signal === '估算有效' && row.tone === 'hold' &&
+      ['中', '较高'].includes(row.quality) && Number.isFinite(row.estMove) &&
+      Number.isFinite(row.band) && row.band! > 0
     return {
       ...row,
       timely,
@@ -416,6 +417,7 @@ export interface DecisionRow {
   fullStreak: number
   holding: HoldingData
   holdingLabel: string
+  publicOnly: boolean
   state: HoldingState
   isLossMode: boolean
   /** Unified 4-class verdict for 1-second decision reading */
@@ -504,12 +506,12 @@ export function describeLongMA(fund: Fund) {
 export function buildAllDecisions(
   funds: Fund[],
   marketState: Market,
-  remoteHoldings: HoldingsFile | null,
-  defaultCashPool: number,
-  defaultPoolDraws: PoolDraw[],
+  portfolio: HoldingsFile | null,
 ): DecisionRow[] {
-  const cashPool = remoteHoldings?.cashPool ?? defaultCashPool ?? 0
-  const poolDraws = remoteHoldings?.poolDraws ?? defaultPoolDraws ?? []
+  const pendingBuys = Object.values(portfolio?.funds ?? {}).reduce((sum, e) =>
+    sum + (e.pending?.side === 'buy' ? e.pending.amount : 0), 0)
+  const cashPool = portfolio?.cashPool ?? 0
+  const poolDraws = portfolio?.poolDraws ?? []
   const rows: DecisionRow[] = funds.map(fund => {
     const [, nav, fast, slow] = last(fund)
     const ma20FiveAgo = fund.series.length >= 6 ? fund.series[fund.series.length - 6][2] : fund.series[0][2]
@@ -529,7 +531,7 @@ export function buildAllDecisions(
       downStreak++
     }
 
-    const holding = resolveUserHolding(fund, remoteHoldings)
+    const holding = resolveUserHolding(fund, portfolio)
     const confirmedAdvice = evaluateAction({
       nav,
       ma20: fast,
@@ -571,10 +573,10 @@ export function buildAllDecisions(
     let estMove: number | null = null
     let estDayProfit: number | null = null
 
-    if (snapshot?.live && snapshot.estMove !== null && snapshot.estMove !== undefined) {
+    if (fund.forDay === marketState.day && snapshot?.latest === fund.latest && snapshot.live && snapshot.estMove !== null && snapshot.estMove !== undefined) {
       estMove = snapshot.estMove
       estDayProfit = holding.shares > 0 ? Math.round(holding.amount * (estMove / 100) * 100) / 100 : null
-      const band = snapshot.band ?? 0.3
+      const band = snapshot.band!
       const liveAdvice = evaluateTentative(fund, holding, estMove, marketState.day)
       const lowAdvice = evaluateTentative(fund, holding, estMove - band, marketState.day)
       const highAdvice = evaluateTentative(fund, holding, estMove + band, marketState.day)
@@ -592,12 +594,25 @@ export function buildAllDecisions(
         dcaTier = liveAdvice.dcaTier
         reason = liveAdvice.reason
       }
-    } else if (marketState.current && snapshot) {
-      sourceTag = `${marketState.status}暂停`
+    }
+
+    const pending = portfolio?.funds[fund.code]?.pending
+    const registered = !!portfolio?.funds[fund.code]
+    if (!registered || pending || !isLiveDecision) {
+      tone = 'pause'
+      dcaTier = null
+      sourceTag = isLiveDecision ? sourceTag : marketState.status
+      action = !registered ? '未导入持仓' : pending ? '交易待确认' : '仅供复盘'
+      reason = !registered ? '可在持仓编辑中导入本地备份，或按支付宝记录校准。'
+        : pending ? '已有一笔' + (pending.side === 'buy' ? '定投' : '减仓') + '待确认，请核对实际成交份额。'
+        : marketState.status === '读取失败' ? '报告读取失败，请刷新页面。'
+        : fund.forDay !== marketState.day ? '暂无当日对应的净值和行情。'
+        : snapshot?.latest !== fund.latest ? '快照与确认净值日期不一致。'
+        : snapshot?.reason || '缺少有效行情。'
     }
 
     const isLossMode = state === 'LOSS'
-    const holdingLabel = state === 'EMPTY'
+    const holdingLabel = !registered ? '公开基准市值' : state === 'EMPTY'
       ? '空仓'
       : state === 'ARMED'
         ? `ARMED 利润保护已武装 · 峰值利润 ¥${holding.peakProfit.toFixed(0)}`
@@ -618,6 +633,7 @@ export function buildAllDecisions(
       fullStreak,
       holding,
       holdingLabel,
+      publicOnly: !registered,
       state,
       isLossMode,
       verdict: 'hold' as Verdict,
@@ -656,11 +672,13 @@ export function buildAllDecisions(
   // Cross-fund cash pool allocation: 30% daily cap, 50% 20-trading-day rolling cap (P1-5), post-buy 30% concentration cap (P2)
   let totalCost = rows.reduce((s, r) => s + r.holding.cost, 0)
   const sampleSeries = funds[0]?.series ?? []
-  const winStartDay = sampleSeries.length >= 20 ? sampleSeries[sampleSeries.length - 20][0] : '2000-01-01'
+  const windowLength = sampleSeries.at(-1)?.[0] === marketState.day ? 20 : 19
+  const winStartDay = sampleSeries.at(-windowLength)?.[0] ?? TRACKING_START
   const used20d = poolDraws.reduce((s, d) => (d.day >= winStartDay ? s + (Number(d.amount) || 0) : s), 0)
+  const usedToday = poolDraws.reduce((s, d) => d.day === marketState.day ? s + d.amount : s, 0)
   const startPool = cashPool + used20d
   const rem20dAmt = Math.max(0, 0.50 * startPool - used20d)
-  let dailyRemAmt = cashPool > 0 ? Math.min(0.30 * cashPool, rem20dAmt) : 0
+  let dailyRemAmt = Math.max(0, Math.min(0.30 * (cashPool + usedToday) - usedToday, rem20dAmt) - pendingBuys)
 
   const candidates: DecisionRow[] = []
   for (const r of rows) {
@@ -669,7 +687,7 @@ export function buildAllDecisions(
     r.allocation.cappedByConcentration = share >= 0.30 && r.dcaTier !== null
     r.allocation.used20dAmount = Math.round(used20d * 100) / 100
     r.allocation.rem20dAmount = Math.round(rem20dAmt * 100) / 100
-    if (r.dcaTier && share < 0.30) candidates.push(r)
+    if (r.dcaTier && r.isLiveDecision && r.tone !== 'pause' && share < 0.30 && cashPool > 0) candidates.push(r)
   }
   candidates.sort((a, b) => {
     const tA = a.dcaTier === 'strong' ? 1 : 0
@@ -683,27 +701,20 @@ export function buildAllDecisions(
     let base = r.dcaTier === 'strong' ? 20.0 : 10.0
     if (r.fund.volatility?.regime === '高波动') base *= 0.5
     const alloc = Math.min(base, dailyRemPct)
-    if (cashPool > 0) {
-      let candAmt = Math.min((cashPool * alloc) / 100, dailyRemAmt)
-      const maxConcAmt = totalCost > 0 ? Math.max(0, (0.30 * totalCost - r.holding.cost) / 0.70) : candAmt
-      candAmt = Math.min(candAmt, maxConcAmt)
-      if (candAmt < 10) {
-        if (maxConcAmt < 10) r.allocation.cappedByConcentration = true
-        return
-      }
-      const actualPct = (candAmt / cashPool) * 100
-      dailyRemAmt = Math.max(0, dailyRemAmt - candAmt)
-      dailyRemPct = Math.max(0, dailyRemPct - actualPct)
-      totalCost += candAmt
-      r.allocation.priority = idx + 1
-      r.allocation.suggestedPct = Math.round(actualPct * 10) / 10
-      r.allocation.suggestedAmount = Math.round(candAmt * 100) / 100
-    } else {
-      dailyRemPct = Math.max(0, dailyRemPct - alloc)
-      r.allocation.priority = idx + 1
-      r.allocation.suggestedPct = Math.round(alloc * 10) / 10
-      r.allocation.suggestedAmount = 0
+    let candAmt = Math.min((cashPool * alloc) / 100, dailyRemAmt)
+    const maxConcAmt = totalCost > 0 ? Math.max(0, (0.30 * totalCost - r.holding.cost) / 0.70) : candAmt
+    candAmt = Math.floor(Math.min(candAmt, maxConcAmt) * 100) / 100
+    if (candAmt < 10) {
+      if (maxConcAmt < 10) r.allocation.cappedByConcentration = true
+      return
     }
+    const actualPct = (candAmt / cashPool) * 100
+    dailyRemAmt = Math.max(0, dailyRemAmt - candAmt)
+    dailyRemPct = Math.max(0, dailyRemPct - actualPct)
+    totalCost += candAmt
+    r.allocation.priority = idx + 1
+    r.allocation.suggestedPct = Math.round(actualPct * 10) / 10
+    r.allocation.suggestedAmount = Math.round(candAmt * 100) / 100
   })
 
   // Finalize unified 4-class verdict (加仓 / 不动 / 减仓 / 待定) and plain 1-line hints
@@ -711,24 +722,25 @@ export function buildAllDecisions(
     if (r.tone === 'pause') {
       r.verdict = 'pending'
       r.verdictLabel = '待定'
-      r.plainHint = '14:55 再刷新一次，或者今天不操作'
+      r.plainHint = r.action === '交易待确认' ? '请先确认上一笔交易'
+        : r.action === '未导入持仓' ? '公开基准按固定份额计算，导入本机持仓后可查看个人建议。'
+        : r.action === '临界核对' ? '估算误差会改变结论，暂不操作'
+        : '未取得有效估算，暂停操作'
     } else if (r.tone === 'buy' || r.tone === 'add') {
-      if (r.allocation.cappedByConcentration || (cashPool > 0 && r.allocation.suggestedAmount <= 0)) {
+      if (r.allocation.suggestedAmount <= 0) {
+        r.action = cashPool <= 0 ? '条件达标，暂无预算' : '暂不加仓'
+        r.shortAction = r.action
+        r.tone = 'hold'
+        r.reason = cashPool <= 0 ? '现金池余额为零。' : '本次分配未达到最低金额或仓位受限。'
         r.verdict = 'hold'
         r.verdictLabel = '不动'
-        r.plainHint = r.allocation.cappedByConcentration
+        r.plainHint = cashPool <= 0 ? '条件达标，暂无预算' : r.allocation.cappedByConcentration
           ? `成本占比已达 ${r.allocation.costSharePct}%（超 30% 上限），跳过补仓`
-          : '今日或近 20 日现金池额度已用完，今天暂不加仓'
+          : '扣除已用和待确认额度，可用预算不足'
       } else {
         r.verdict = 'buy'
-        r.verdictLabel = r.allocation.suggestedAmount > 0
-          ? `加仓 ¥${Math.round(r.allocation.suggestedAmount).toLocaleString('zh-CN')}`
-          : r.allocation.suggestedPct > 0
-            ? `加仓 ${r.allocation.suggestedPct}%`
-            : '加仓'
-        r.plainHint = r.allocation.suggestedAmount > 0
-          ? `${r.action}（优先级 #${r.allocation.priority} · 20日涨跌 ${pct(r.allocation.mom20Pct, 1)}）`
-          : `${r.action}（去持仓编辑填现金池余额可算出金额）`
+        r.verdictLabel = `加仓 ¥${r.allocation.suggestedAmount.toLocaleString('zh-CN')}`
+        r.plainHint = `${r.action}（优先级 #${r.allocation.priority} · 20日涨跌 ${pct(r.allocation.mom20Pct, 1)}）`
       }
     } else if (r.tone === 'sell' || r.tone === 'reduce') {
       const sellable = r.holding.freeShares + r.holding.fee05Shares
@@ -737,7 +749,7 @@ export function buildAllDecisions(
         : Math.round(sellable * 100) / 100
       r.verdict = 'sell'
       r.sellSharesNow = sharesNow
-      r.verdictLabel = `减仓 ${Math.round(sharesNow)} 份`
+      r.verdictLabel = `减仓 ${sharesNow.toFixed(2)} 份`
       r.plainHint = r.holding.fee15Shares > 0
         ? `${r.action} · 另有 ${r.holding.fee15Shares.toFixed(0)} 份满7天后再卖`
         : `${r.action} · 扣费净利 +¥${r.holding.netProfit.toFixed(0)}`

@@ -11,7 +11,8 @@ export interface Order { day: string; action: string; nav: number; cash: number;
 export interface Result { gain: number; drawdown: number; orders: Order[]; curve: number[] }
 
 export interface HoldingLot {
-  confirmDate: string
+  confirmDate: string | null
+  heldBy?: string
   shares: number
   cost: number
 }
@@ -41,6 +42,8 @@ export interface HoldingData {
   amount: number
   netValue: number
   estimatedFee: number
+  uncertainShares: number
+  minimumFee: number
   profit: number
   netProfit: number
   returnPct: number | null
@@ -95,6 +98,8 @@ export interface Fund {
   code: string
   name: string
   latest: string
+  referenceDate: string
+  referenceValue: number
   forDay: string
   nextConfirmDay?: string
   after15ConfirmDay?: string
@@ -106,9 +111,6 @@ export interface Fund {
   episodeId: number
   series: [string, number, number, number, number | null, number | null][]
   runs: Record<Mode, Result>
-  holding: HoldingData
-  advice: ActionAdvice
-  allocation?: AllocationPlan
   triggers: Triggers
   longMA: LongMA
   volatility?: VolatilityInfo
@@ -153,9 +155,7 @@ export interface Report {
   start: string
   generated: string
   engine: string
-  cashPool?: number
-  poolDraws?: PoolDraw[]
-  holdingsNote?: string
+  scope: 'market-only'
   funds: Fund[]
   pulse?: Pulse
 }
@@ -195,7 +195,8 @@ export function useReport() {
       })
       if (!res.ok) throw new Error(String(res.status))
       const content: Report = await res.json()
-      if (!content.funds?.length) throw new Error('报告缺少基金')
+      if (content.scope !== 'market-only' || content.funds?.length !== 5 || content.funds.some(f =>
+        !Number.isFinite(f.referenceValue) || f.referenceValue <= 0 || !f.referenceDate || f.referenceDate > f.latest)) throw new Error('报告缺少基金')
       const pulse = content.pulse
       if (pulse && (pulse.base !== content.generated || pulse.funds.length !== 5 ||
         pulse.funds.some((f, i) => f.code !== content.funds[i]?.code || !Array.isArray(f.history)))) {

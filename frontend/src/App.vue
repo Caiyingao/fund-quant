@@ -10,24 +10,12 @@ import FundDetail from './FundDetail.vue'
 import HoldingsPage from './HoldingsPage.vue'
 
 const { data, now, current, select, expired, loading, error, refresh } = useReport()
-const {
-  token,
-  hasToken,
-  remoteHoldings,
-  syncing,
-  syncState,
-  syncMessage,
-  syncError,
-  lastCommit,
-  setToken,
-  fetchRemote,
-  commitHoldings,
-} = usePortfolio()
-
+const { holdings, storageError, save, importFile } = usePortfolio()
 const overview = computed(() => market(data.value?.pulse, now.value, error.value))
 const rows = computed(() => data.value
-  ? buildAllDecisions(data.value.funds, overview.value, remoteHoldings.value, data.value.cashPool ?? 0, data.value.poolDraws ?? [])
+  ? buildAllDecisions(data.value.funds, overview.value, holdings.value)
   : [])
+const hasPositions = computed(() => rows.value.some(r => !r.publicOnly))
 const chosen = computed(() => rows.value.find(row => row.fund.code === current.value?.code) ?? rows.value[0])
 const guide = useTemplateRef<HTMLDialogElement>('guide')
 const detail = useTemplateRef<HTMLElement>('detail')
@@ -49,7 +37,6 @@ function onHashChange() {
 
 onMounted(() => {
   window.addEventListener('hashchange', onHashChange)
-  if (hasToken.value) fetchRemote()
 })
 onUnmounted(() => window.removeEventListener('hashchange', onHashChange))
 
@@ -81,7 +68,7 @@ function choose(code: string) {
         </button>
         <button :class="{ active: page === 'holdings' }" @click="setPage('holdings')">
           <SlidersHorizontal :size="14" />持仓编辑
-          <i v-if="hasToken" class="nav-dot" aria-hidden="true" />
+          <i v-if="holdings" class="nav-dot" aria-hidden="true" />
         </button>
       </nav>
 
@@ -103,21 +90,10 @@ function choose(code: string) {
       v-if="data && page === 'holdings'"
       :funds="data.funds"
       :rows="rows"
-      :default-cash-pool="data.cashPool ?? 0"
-      :default-pool-draws="data.poolDraws ?? []"
-      :token="token"
-      :has-token="hasToken"
-      :remote-holdings="remoteHoldings"
-      :syncing="syncing"
-      :sync-state="syncState"
-      :sync-message="syncMessage"
-      :sync-error="syncError"
-      :last-commit="lastCommit"
-      @back="setPage('dashboard')"
-      @refresh-report="refresh"
-      @set-token="setToken"
-      @fetch-remote="fetchRemote"
-      @commit="commitHoldings"
+      :portfolio="holdings"
+      :save="save"
+      :import-file="importFile"
+      :storage-error="storageError"
     />
 
     <div v-else-if="data && chosen" class="layout">
@@ -125,17 +101,16 @@ function choose(code: string) {
         <PulsePanel
           :rows="rows"
           :market="overview"
-          :cash-pool="remoteHoldings?.cashPool ?? data.cashPool ?? 0"
-          :connected="syncState === 'connected'"
+          :cash-pool="holdings?.cashPool ?? 0"
+          :connected="hasPositions"
           @edit="setPage('holdings')"
         />
-        <FundList :rows="rows" :code="chosen.fund.code" @select="choose" />
+        <FundList :public-view="!hasPositions" :rows="rows" :code="chosen.fund.code" @select="choose" />
       </aside>
       <div id="fund-detail" ref="detail" tabindex="-1">
         <FundDetail
           :row="chosen"
           :market="overview"
-          :cash-pool="remoteHoldings?.cashPool ?? data.cashPool ?? 0"
           :expired="expired(chosen.fund)"
           @edit="setPage('holdings')"
         />
@@ -152,7 +127,7 @@ function choose(code: string) {
   <dialog ref="guide">
     <button class="icon close" aria-label="关闭" @click="guide?.close()"><X :size="18" /></button>
     <h2>今日买卖规则说明</h2>
-    <p>页面直接基于 GitHub 仓库中 <code>backend/holdings.json</code> 的真实持仓给出今日操作结论，同时保留下方 1 万元基准回测。在顶部「持仓编辑」配置一次最小权限 GitHub Token 后，即可直接记随机定投或校准持仓并同步到云端。</p>
+    <p>公开基准用基准日市值折算固定份额，再用最新正式净值计算市值。盘中估算不计入市值。本机导入的持仓、成本、现金池和交易记录只保存在当前浏览器。可在「持仓编辑」导出备份，换设备后手动导入。估算过期或缺失时暂停个人操作提示。</p>
 
     <h3>一、三态滞回风控（绝不带亏卖出 + 利润保护）</h3>
     <ol>

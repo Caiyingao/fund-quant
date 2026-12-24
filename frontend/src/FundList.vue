@@ -3,15 +3,15 @@ import { ChevronRight } from '@lucide/vue'
 import { money, pct } from './report'
 import type { DecisionRow } from './conditions'
 
-defineProps<{ rows: DecisionRow[]; code: string }>()
+defineProps<{ rows: DecisionRow[]; code: string; publicView: boolean }>()
 defineEmits<{ select: [code: string] }>()
 </script>
 
 <template>
   <section class="list" aria-label="五只基金今日操作列表">
     <div class="line head">
-      <span>基金 / 持仓与原因</span>
-      <span>今天怎么干</span>
+      <span>{{ publicView ? '基金 / 行情' : '基金 / 持仓与原因' }}</span>
+      <span>{{ publicView ? '基准市值 / 净值日' : '今日操作' }}</span>
     </div>
     <button
       v-for="row in rows"
@@ -29,28 +29,34 @@ defineEmits<{ select: [code: string] }>()
           </em>
         </span>
         <span class="holding-line">
-          <template v-if="row.holding.shares > 0">
+          <template v-if="row.publicOnly">正式净值 {{ row.nav.toFixed(4) }}</template>
+          <template v-else-if="row.holding.shares > 0">
             {{ money(row.holding.amount) }}
             <b v-if="row.holding.returnPct !== null" :class="row.holding.returnPct >= 0 ? 'up' : 'down'">
               {{ pct(row.holding.returnPct, 1) }}
             </b>
             <span v-if="row.holding.breakevenPct > 0" class="be-tag">回本需+{{ row.holding.breakevenPct.toFixed(0) }}%</span>
           </template>
-          <template v-else>空仓</template>
+          <template v-else>{{ row.holdingLabel }}</template>
         </span>
-        <span class="plain-hint">{{ row.plainHint }}</span>
+        <span v-if="!row.publicOnly" class="plain-hint">{{ row.plainHint }}</span>
       </span>
 
-      <span class="action-col">
+      <span v-if="row.publicOnly" class="action-col">
+        <strong>{{ money(row.fund.referenceValue) }}</strong>
+        <small class="src">{{ publicView ? '' : '公开基准 · ' }}{{ row.fund.latest.slice(5) }}</small>
+      </span>
+      <span v-else class="action-col">
         <span class="badge" :class="'v-' + row.verdict">{{ row.verdictLabel }}</span>
         <small class="src">{{ row.sourceTag }}</small>
       </span>
       <ChevronRight :size="15" class="arrow" />
     </button>
 
-    <div class="tip">
-      <p><strong>加仓</strong>亏损期需连站 20 日线 ≥3 日、5 日斜率向上且偏离 ≤2σ20 才触发，防死猫跳；按现金池比例自动算金额。</p>
-      <p><strong>减仓</strong>亏损绝不卖；扣费净收益达 +10% 后开启利润保护，所有卖出均须扣费净利 ≥+3%（保本线、利润回吐一半、或连续 2 日死叉），且不动未满 7 天份额。</p>
+    <div v-if="publicView" class="tip">导入本机持仓后，可按实际份额、成本和可用预算查看个人建议。公开基准不随本机交易改变。</div>
+    <div v-else class="tip">
+      <p><strong>加仓</strong>先看走势是否企稳，再看可用预算。现金池为零时不加仓。</p>
+      <p><strong>减仓</strong>模型只在利润保护已开启、扣费后盈利至少 3% 时考虑减仓，未满 7 天的份额不计入。</p>
     </div>
   </section>
 </template>
@@ -132,6 +138,7 @@ defineEmits<{ select: [code: string] }>()
   justify-items: end;
   gap: 4px;
 }
+.action-col strong { font-size: 15px; font-variant-numeric: tabular-nums; }
 .badge {
   display: inline-flex;
   align-items: center;

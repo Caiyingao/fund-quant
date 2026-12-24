@@ -16,12 +16,13 @@ defineEmits<{ edit: [] }>()
 const summary = computed(() => {
   const rows = props.rows
   const dates = new Set(rows.map(r => r.fund.latest))
-  const date = dates.size === 1 ? rows[0].fund.latest.slice(5).replace('-', '/') : '分日'
+  const date = dates.size === 1 ? rows[0].fund.latest : '各基金最新'
+  const referenceTotal = rows.reduce((sum, row) => sum + row.fund.referenceValue, 0)
   const totalAmount = rows.reduce((s, r) => s + r.holding.amount, 0)
   const totalCost = rows.reduce((s, r) => s + r.holding.cost, 0)
   const totalProfit = totalAmount - totalCost
   const totalRet = totalCost > 0 ? (totalAmount / totalCost - 1) * 100 : null
-  const estDayProfit = rows.some(r => r.estDayProfit !== null)
+  const estDayProfit = rows.some(r => r.holding.shares > 0) && rows.every(r => !r.holding.shares || r.estDayProfit !== null)
     ? rows.reduce((s, r) => s + (r.estDayProfit ?? 0), 0)
     : null
 
@@ -39,15 +40,15 @@ const summary = computed(() => {
 
   const core = parts.length ? parts.join(' · ') : '全部不动'
   const st = props.market.status
-  const suffix = st === '已收盘' ? '（已过 15:00）' : st === '休市' ? '（今日休市）' : st === '尾盘' ? '（15:00 前有效）' : ''
-  const headline = `今天：${core}${suffix}`
+  const suffix = st === '已收盘' ? '（已过 15:00）' : st === '休市' ? '（今日休市）' : st === '尾盘' ? '（以快照截止时间为准）' : ''
+  const headline = !props.connected ? money(referenceTotal) : `今天：${core}${suffix}`
 
-  const nextLook = st === '已收盘'
+  const nextLook = !props.connected ? '按 ' + rows[0].fund.referenceDate + ' 的市值折算固定份额，未计入盘中估算。' : st === '已收盘'
     ? '明天 14:45 看尾盘估算'
     : st === '休市'
       ? '下个交易日 14:45 看尾盘估算'
       : st === '尾盘'
-        ? (props.market.live.length ? '15:00 前可在支付宝按此执行' : '等待 14:45 尾盘刷新')
+        ? (props.market.live.length ? '仅在各基金快照有效期内参考' : '等待 14:45 尾盘刷新')
         : '今天 14:45 看尾盘估算再决定'
 
   return {
@@ -74,6 +75,7 @@ const timing = computed(() => {
     return `${live.length} 只估算有效 · 最早 ${end.slice(11, 19)} 到期`
   }
   if (current) return '点开单只查看原因与临界线'
+  if (!props.connected) return '市值仅随正式净值更新'
   return summary.value.nextLook
 })
 </script>
@@ -84,20 +86,20 @@ const timing = computed(() => {
       <path v-for="n in 22" :key="n" :d="'M90 230 C235 ' + (210 - n * 5) + ' 265 ' + (270 - n * 9) + ' 385 ' + (12 - n * 3)" />
     </svg>
     <div class="meta">
-      <span>{{ market.hasActive ? market.status + '估算 · 重仓+ETF' : summary.date + ' 确认净值 · 绝不割肉' }}</span>
+      <span>{{ connected ? '本机持仓' : '基准总市值' }} · {{ summary.date }} 净值</span>
       <button class="edit-btn" @click="$emit('edit')">
         <SlidersHorizontal :size="13" />
-        {{ connected ? '编辑持仓 · 已直连' : '编辑持仓' }}
+        {{ connected ? '编辑持仓' : '导入持仓' }}
       </button>
     </div>
 
-    <h1>{{ summary.headline }}</h1>
+    <h1 :class="{ reference: !connected }">{{ summary.headline }}</h1>
     <p class="next-look">{{ summary.nextLook }}</p>
 
-    <div class="totals">
+    <div v-if="connected" class="totals">
       <div>
         <b :class="{ mint: summary.buyCount }">{{ summary.buyCount }}</b> 只
-        <span>加仓 · {{ cashPool > 0 ? money(summary.totalBuyAmt) : '未填现金池' }}</span>
+        <span>加仓 · {{ cashPool > 0 ? money(summary.totalBuyAmt) : '暂无预算' }}</span>
       </div>
       <div>
         <b>{{ summary.holdCount + summary.pendingCount }}</b> 只
@@ -105,13 +107,13 @@ const timing = computed(() => {
       </div>
       <div>
         <b :class="{ peach: summary.sellCount }">{{ summary.sellCount }}</b> 只
-        <span>减仓{{ summary.totalSellShares > 0 ? ` · ${Math.round(summary.totalSellShares)}份` : '' }}</span>
+        <span>减仓{{ summary.totalSellShares > 0 ? ` · ${summary.totalSellShares.toFixed(2)}份` : '' }}</span>
       </div>
     </div>
 
-    <div class="asset-bar">
+    <div v-if="connected" class="asset-bar">
       <div class="asset-main">
-        <span class="asset-label">持仓市值 / 现金池 {{ money(cashPool) }}</span>
+        <span class="asset-label">本机市值 / 现金池 {{ money(cashPool) }}</span>
         <strong>{{ money(summary.totalAmount) }}</strong>
       </div>
       <div class="asset-sub">
@@ -177,6 +179,8 @@ h1 {
   font-size: clamp(20px, 5vw, 23px);
   letter-spacing: -.3px;
 }
+h1.reference { font-size: 32px; font-variant-numeric: tabular-nums; letter-spacing: -.7px; }
+h1.reference + .next-look { margin-bottom: 0; }
 .next-look {
   font-size: 12.5px;
   color: #bce4d6;
