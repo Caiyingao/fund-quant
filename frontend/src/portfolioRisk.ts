@@ -5,9 +5,9 @@ const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0)
 const dot = (x: number[], y: number[]) => sum(x.map((v, i) => v * y[i]))
 
 // Equal weights describe the five-fund opportunity set, independent of personal positions.
-export function basket(funds: Slice[], broad: (boolean | null)[], window: number, amounts?: number[]) {
+export function basket(funds: Slice[], broad: (boolean | null)[], window: number, amounts?: number[], expected: 4 | 5 = 5) {
   const dates = funds[0]?.series.slice(-window - 1).map(r => r[0])
-  if (funds.length !== 5 || dates.length !== window + 1) return null
+  if (funds.length !== expected || dates.length !== window + 1) return null
   const centered: number[][] = []
   for (const fund of funds) {
     const series = fund.series.slice(-window - 1)
@@ -39,7 +39,7 @@ export function basket(funds: Slice[], broad: (boolean | null)[], window: number
   const score = broad.length === 2 && !broad.includes(null)
     ? broad.filter(b => !b).length + Number(breadth >= 2) + Number(breadth >= 4) : null
   return { volatility, weights, contributions, pairs, breadth, score,
-    correlation: pairs.length === 10 ? sum(pairs.map(p => p.corr)) / 10 : null }
+    correlation: pairs.length === expected * (expected - 1) / 2 ? sum(pairs.map(p => p.corr)) / 10 : null }
 }
 
 export function observe(funds: Fund[], snapshots: Snapshot[], amounts: number[]) {

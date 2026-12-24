@@ -7,16 +7,22 @@ export const modes = ['base', 'hold', 'trend', 'vol', 'crowd', 'mix', 'monthly',
 const mean = xs => xs.reduce((a, b) => a + b, 0) / xs.length
 const round = x => Math.round(x * 100) / 100
 
-export function targets(funds, history, stage) {
-  assert.deepEqual(funds.map(f => f.code), codes)
-  const env = basket(funds, history[0].broad, 20)
+function trendWeight(fund) {
+  const [, price, fast, slow] = fund.series.at(-1)
+  return price < fast && fast < slow ? 0.04 : price >= fast && fast >= slow ? 0.2 : 0.12
+}
+
+export function targets(funds, history, stage, count = 5) {
+  assert(count === 4 || count === 5)
+  assert.deepEqual(funds.map(f => f.code), count === 4 ? codes.slice(1) : codes)
+  // Keep the fifth slot unallocated, including its share of the rank and volatility budgets.
+  const env = basket(funds, history[0].broad, 20, undefined, count)
   if (!env) return null
   const cap = Math.max(0.2, Math.min(1, 0.25 / env.volatility))
   const ranked = [...funds].sort((a, b) => b.mom20Pct - a.mom20Pct)
   return funds.map((f, j) => {
     const { flags, hot } = history[j]
-    const [, price, fast, slow] = f.series.at(-1)
-    const trend = price < fast && fast < slow ? 0.04 : price >= fast && fast >= slow ? 0.2 : 0.12
+    const trend = trendWeight(f)
     const penalty = flags[1] === true || hot === true
     const rank = ranked.indexOf(f)
     const budget = env.score === null ? null : Math.min(cap, (env.score + 1) / 5)

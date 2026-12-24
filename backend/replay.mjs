@@ -3,26 +3,45 @@ import { readFileSync } from 'node:fs'
 import { decisionInputs, allocateDecisions, calibrateLots, lotFeeRate } from './engine.mjs'
 import { defensePath } from '../frontend/src/defense.ts'
 import assert from 'node:assert/strict'
-import { codes, compare, rebalance, statistics, targets } from './strategies.mjs'
+import { codes, compare, modes, rebalance, statistics, targets } from './strategies.mjs'
 
-const paths = JSON.parse(readFileSync(0, 'utf8'))
+const { paths, dates, start: boundary, middle } = JSON.parse(readFileSync(0, 'utf8'))
 assert.deepEqual(Object.keys(paths).sort(), [...codes].sort(), '只允许五只指定基金')
-const dates = paths[codes[0]].series.map(r => r[0])
-const nav = (code, i) => paths[code].series[i][1]
 const cents = n => Math.round(n * 100) / 100
-const last = dates.length - 1, first = Math.max(20, last - 195)
-assert(last > first + 60)
-const fundsAt = dates.map((day, i) => codes.map(code => {
-  const { series, history } = paths[code]
-  const { volatility, episodeId } = history[i]
-  return { code, series: series.slice(0, i + 1), volatility, episodeId, latest: day,
-    forDay: dates[i+1] ?? day, mom20Pct: i < 20 ? 0 : cents(100 * (nav(code, i) / nav(code, i-20) - 1)),
+const last = dates.length - 1
+const begin = dates.indexOf(boundary)
+const join = Object.fromEntries(codes.map(c => [c, dates.indexOf(paths[c].eligible)]))
+const common = Math.max(...Object.values(join))
+const first = Math.max(begin, common)
+assert(begin >= 0 && Math.min(...Object.values(join)) === 0 && last > first + 60)
+const offset = Object.fromEntries(codes.map(c => [c, paths[c].series.length - dates.length]))
+const nav = (code, i) => paths[code].series[i + offset[code]][1]
+const history = (code, i) => paths[code].history[i + offset[code]]
+const fundsAt = dates.map((day, i) => codes.filter(c => i >= join[c]).map(code => {
+  const { series } = paths[code]
+  const j = i + offset[code]
+  assert.equal(series[j][0], day)
+  const { volatility, episodeId } = history(code, i)
+  const prior = j >= 20 ? nav(code, i-20) : paths[code].prior.at(j-20)[1]
+  return { code, series: series.slice(0, j + 1), volatility, episodeId, latest: day,
+    forDay: dates[i+1] ?? day, mom20Pct: cents(100 * (nav(code, i) / prior - 1)),
     longMA: { dev100: null, dev250: null }, triggers: { standMa20Pct: 0, cross2060Pct: null } }
 }))
 
-const phases = defensePath(codes.map(c => paths[c]))
+// Restart breadth tracking when the membership changes. Never count cash as an advancing fund.
+const before = common ? defensePath(codes.slice(1).map(c => ({
+  series: paths[c].series.slice(offset[c] - 20, common + offset[c]),
+})), 4).slice(20) : []
+const phases = before.concat(defensePath(codes.map(c => ({ series: paths[c].series.slice(common + offset[c]) }))))
 assert.equal(phases.length, dates.length)
-const model = fundsAt.map((funds, i) => targets(funds, codes.map(c => paths[c].history[i]), phases[i].stage))
+const model = fundsAt.map((funds, i) => {
+  // The basket's 20-day volatility also needs pre-launch-window NAVs, never partial MAs for orders.
+  const prices = funds.map(f => f.series.length >= 21 ? f
+    : { ...f, series: [...paths[f.code].prior, ...f.series] })
+  const weights = targets(prices, funds.map(f => history(f.code, i)), phases[i].stage, i < common ? 4 : 5)
+  assert(weights, '共同交易日或波动率预热不足')
+  return weights
+})
 
 function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, reuse = false, interval = 5, invested = 8000, offset = 0 } = {}) {
   const dynamic = ['trend', 'vol', 'crowd', 'mix', 'monthly', 'defense'].includes(mode)
@@ -31,13 +50,26 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
   const portfolio = { funds: {}, cashPool: 50000 - codes.length * invested, poolDraws: [] }
   const orders = []
   let proceeds = 0, peak = 50000, drawdown = 0, value = peak, fees = 0
-  for (const code of codes) {
-    const shares = invested === 10000 ? Math.floor(invested / nav(code, start) * 100) / 100 : cents(invested / nav(code, start))
+  let reserved = 0
+  const matureDate = new Date(Date.parse(dates[start]) - 31 * 86400000).toISOString().slice(0, 10)
+  function seed(code, day, confirmDate) {
+    const shares = invested === 10000 ? Math.floor(invested / nav(code, day) * 100) / 100 : cents(invested / nav(code, day))
     const cost = cents(invested / (1 - initialLoss))
-    portfolio.funds[code] = { lots: [{ shares, cost, confirmDate: '2025-12-01' }], unlock: 0 }
-    portfolio.cashPool += invested - shares * nav(code, start)
+    portfolio.funds[code] = { lots: [{ shares, cost, confirmDate }], unlock: 0 }
+    portfolio.cashPool += invested - shares * nav(code, day)
+  }
+  for (const code of codes) {
+    if (join[code] <= start) seed(code, start, matureDate)
+    else reserved += invested
   }
   for (let i = start; i <= end; i++) {
+    // Same fixed investment for all modes, no redistribution or placeholder fund before eligibility.
+    for (const code of codes) {
+      if (i > start && i === join[code]) {
+        reserved -= invested
+        seed(code, i, dates[i+1] ?? '9999-12-31')
+      }
+    }
     const day = dates[i]
     while (settlements.length && settlements[0].available <= i) {
       const credit = settlements.shift().amount
@@ -46,10 +78,10 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
     }
     const funds = fundsAt[i].map(f => ({ ...f, locked: i < portfolio.funds[f.code].unlock }))
     const rows = decisionInputs(funds, { day, rows: [], status: '收盘回放' }, portfolio)
-    value = proceeds + portfolio.cashPool + rows.reduce((s, r) => s + r.holding.amount, 0)
+    value = reserved + proceeds + portfolio.cashPool + rows.reduce((s, r) => s + r.holding.amount, 0)
     assert(Number.isFinite(value) && value > 0 && portfolio.cashPool >= -0.001 && proceeds >= -0.001)
     curve.push(value)
-    exposures.push(1 - (portfolio.cashPool + proceeds) / value)
+    exposures.push(1 - (reserved + portfolio.cashPool + proceeds) / value)
     peak = Math.max(peak, value)
     drawdown = Math.min(drawdown, (value / peak - 1) * 100)
     if (i === end || mode === 'hold') continue
@@ -67,7 +99,7 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
         entry.halfDone = entry.armed && h.halfDone
         // Feed confirmed advice to the same allocator. No simulated intraday ticks.
         Object.assign(row, row.confirmedAdvice, { isLiveDecision: true })
-        const { flags, block } = paths[code].history[i]
+        const { flags, block } = history(code, i)
         const veto = mode === 'layers' ? block : mode === 'base' ? false : flags[mode]
         if (h.shares > 0 && row.dcaTier && veto) {
           row.dcaTier = null
@@ -92,13 +124,13 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
         portfolio.cashPool -= amount
         portfolio.poolDraws.push({ day: dates[fill], amount })
         entry.lots = calibrateLots(entry.lots, confirm, cents(h.shares + shares), cents(h.cost + amount))
-        const id = paths[code].history[fill].episodeId
+        const id = history(code, fill).episodeId
         const ep = h.episode.id === id ? { ...h.episode } : { id, buys: 0, addDone: false }
         if (r.dcaTier === 'strong') ep.addDone = true
         else ep.buys++
         entry.episode = { ...ep, lastNav: amount / shares, lastBuyDay: confirm }
         orders.push({ code, day, fill: dates[fill], amount, side: h.shares ? 'add' : 'open',
-          blocked: paths[code].history[i].block,
+          blocked: history(code, i).block,
           forward10: fill + 10 <= end ? cents(100 * (nav(code, fill + 10) / price - 1)) : null })
       } else if (r.verdict === 'sell') {
         let left = r.sellSharesNow, fee = 0
@@ -113,7 +145,7 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
         const cost = cents(fee + amount * friction)
         fees += cost
         proceeds += amount - cost
-        // A mirrors the existing separate DCA pool. C–F may reinvest only settled proceeds.
+        // A mirrors the existing separate DCA pool. C–H may reinvest only settled proceeds.
         if (dynamic || reuse) settlements.push({ available: fill + delay, amount: amount - cost })
         const remain = cents(h.shares - r.sellSharesNow)
         entry.lots = calibrateLots(entry.lots, confirm, remain, cents(h.cost * remain / h.shares))
@@ -129,7 +161,7 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
   return { gain: cents((value / 50000 - 1) * 100), value: cents(value), drawdown: cents(drawdown),
     adds: adds.length, negative10: mature.filter(t => t.forward10 < 0).length, mature: mature.length,
     sells: orders.filter(o => o.side === 'sell').length, opens: orders.filter(o => o.side === 'open').length,
-    fees: cents(fees), cash: cents(portfolio.cashPool), unallocated: cents(proceeds),
+    fees: cents(fees), cash: cents(portfolio.cashPool), unallocated: cents(proceeds + reserved),
     ...statistics(curve, exposures, orders, 50000), orders }
 }
 function pair(start, end, loss) {
@@ -139,8 +171,8 @@ function pair(start, end, loss) {
 }
 const split = first + Math.floor((last - first) * 0.6)
 const result = { observations: last - first + 1,
-  coverage: Object.fromEntries(codes.map(c => [c, paths[c].history.slice(first).filter(h => h.block !== null).length])),
-  fromFebruary: pair(0, last, 0), full: pair(first, last, 0),
+  coverage: Object.fromEntries(codes.map(c => [c, paths[c].history.slice(first + offset[c]).filter(h => h.block !== null).length])),
+  full: pair(first, last, 0),
   early: pair(first, split, 0), late: pair(split, last, 0),
   underwater: pair(first, last, 0.25), hold: simulate('hold', first, last),
   separate: [0, 1, 2].map(layer => simulate(layer, first, last)),
@@ -160,5 +192,35 @@ result.sensitivity = [0, 0.25].map(loss => {
   return { loss, wins, ties, worse, betterDrawdown, worseDrawdown }
 })
 result.comparison = compare(simulate, first, split, last, dates, nav)
+result.comparison.observations = result.observations
+result.comparison.coverage = result.coverage
+function extended(start, end) {
+  const results = modes.map(mode => {
+    const { orders, ...metrics } = simulate(mode, start, end)
+    if (start === begin && end === last) result.extendedTrades[mode] = orders
+    assert(orders.every(o => o.day >= paths[o.code].eligible && o.fill > o.day && o.fill <= dates[end]))
+    return { mode, ...metrics }
+  })
+  return { start: dates[start], end: dates[end], observations: end - start + 1, results }
+}
+const mid = dates.findIndex(d => d >= middle)
+assert(begin < mid && mid < last)
+const coverage = codes.map(code => {
+  const at = Math.max(begin, join[code])
+  const complete = paths[code].history.slice(at + offset[code]).filter(h => h.block !== null && h.hot !== null).length
+  return { code, start: dates[at], observations: last - at + 1, complete,
+    gain: cents(100 * (nav(code, last) / nav(code, at) - 1)) }
+})
+result.extendedTrades = {}
+const full = extended(begin, last)
+// Independent reconciliation: 20% cash and 16% per fund, rounded to hundredths of a share.
+assert(Math.abs(full.results[1].gain - coverage.reduce((s, r) => s + 0.16 * r.gain, 0)) < 0.01)
+const blocks = []
+for (let i = begin; i + 60 <= last; i += 60) {
+  const period = extended(i, i + 60)
+  blocks.push({ start: period.start, end: period.end, gains: period.results.map(r => r.gain),
+    drawdowns: period.results.map(r => r.drawdown) })
+}
+result.comparison.twoYears = { full, early: extended(begin, mid), late: extended(mid, last), coverage, blocks }
 result.trades = Object.fromEntries(['trend', 'vol', 'crowd', 'mix', 'monthly', 'defense'].map(mode => [mode, simulate(mode, first, last).orders]))
 console.log(JSON.stringify(result))

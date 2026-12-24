@@ -56,11 +56,13 @@ def estimate_disclosure_date(period_end_str):
 
 
 def fetch_top10_quarters(fund_code, depth=4):
-    """Fetch recent disclosed quarters across current & prior year to avoid look-ahead bias at year start."""
+    """Allow extra calendar years for a rolling research window, including a partial current year."""
     fund_code = PROXIES.get(fund_code, fund_code)
     now_year = datetime.now(TZ).year
     seen = {}
-    for yr in (now_year, now_year - 1):
+    for yr in range(now_year, now_year - math.ceil(depth / 4) - 1, -1):
+        if len(seen) >= depth:
+            break
         url = f"https://fundf10.eastmoney.com/FundArchivesDatas.aspx?type=jjcc&code={fund_code}&topline=10&year={yr}"
         try:
             for attempt in range(2):

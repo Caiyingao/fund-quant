@@ -5,9 +5,9 @@ type Stage = 20 | 50 | 80
 const average = (xs: number[]) => xs.reduce((s, x) => s + x, 0) / xs.length
 
 // Close-only five-fund breadth. Daily equal weights here measure market stress, not simulated fills.
-export function defensePath(funds: History[]) {
+export function defensePath(funds: History[], expected: 4 | 5 = 5) {
   const dates = funds[0]?.series.map(r => r[0]) ?? []
-  if (funds.length !== 5 || funds.some(f => f.series.length !== dates.length ||
+  if (funds.length !== expected || funds.some(f => f.series.length !== dates.length ||
     f.series.some((r, i) => r[0] !== dates[i] || !(r[1] > 0)))) return []
   const index: number[] = [1]
   let stage: Stage = 50

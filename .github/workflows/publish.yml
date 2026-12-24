@@ -64,7 +64,7 @@ jobs:
         run: |
           study=frontend/src/research.json
           cache="$RUNNER_TEMP/fund-quant-research.json"
-          if test -s "$cache" && jq -e --slurpfile baked "$study" '.full.end > $baked[0].full.end and (.full.results|length)==8 and (.timing|length)==8' "$cache" > /dev/null; then
+          if test -s "$cache" && jq -e --slurpfile baked "$study" '.full.end > $baked[0].full.end and (.full.results|length)==8 and (.timing|length)==8 and .twoYears.full.end==.full.end and (.twoYears.coverage|length)==5 and (.twoYears.full.results|length)==8' "$cache" > /dev/null; then
             cp "$cache" "$study"
           fi
           hour=$(TZ=Asia/Shanghai date +%H)
@@ -73,6 +73,11 @@ jobs:
             if ! timeout 240s python backend/backtest.py "$RUNNER_TEMP/research-input.json" --summary > /dev/null; then
               echo "::warning::Study incomplete, retaining last dated comparison"
             fi
+          fi
+          if ! node backend/verify-study.mjs; then
+            echo "::warning::Invalid research snapshot, using the checked-in comparison"
+            git show HEAD:frontend/src/research.json > "$study"
+            node backend/verify-study.mjs
           fi
           cp "$study" "$cache"
       - name: Validate published holdings and prevent credential leaks

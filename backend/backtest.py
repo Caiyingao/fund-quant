@@ -2,53 +2,81 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
+from datetime import date
 import json
+import math
 from pathlib import Path
 import subprocess
 import sys
 
 from intraday import BASKET, fetch_top10_quarters, history
-from report import FUNDS, ROOT, analyze, download, compute_volatility, compute_episode_state
+from report import FUNDS, FIRST, ROOT, PublicFund, opendate, download, compute_volatility, compute_episode_state
 from risk import risk_layers
 
 
 def collect():
     with ThreadPoolExecutor(max_workers=4) as pool:
         nav = dict(zip(FUNDS, pool.map(download, FUNDS)))
-        quarters = dict(zip(FUNDS, pool.map(lambda c: fetch_top10_quarters(c, depth=6), FUNDS)))
+        quarters = dict(zip(FUNDS, pool.map(lambda c: fetch_top10_quarters(c, depth=10), FUNDS)))
         symbols = sorted(set(BASKET).union(
             sym for qs in quarters.values() for q in qs for sym, _ in q["holdings"]))
         volumes = {}
-        prices = dict(zip(symbols, pool.map(lambda s: history(s, limit=420, volumes=volumes), symbols)))
+        prices = dict(zip(symbols, pool.map(lambda s: history(s, limit=600, volumes=volumes), symbols)))
     print("Quotes", sum(bool(p) for p in prices.values()), "/", len(symbols),
           "quarters", {c: len(qs) for c, qs in quarters.items()}, file=sys.stderr, flush=True)
     return dict(nav=nav, quarters=quarters, prices=prices, volumes=volumes)
 
 
+def anniversary(end, years):
+    day = date.fromisoformat(end)
+    try:
+        return day.replace(year=day.year - years).isoformat()
+    except ValueError:  # Feb 29
+        return day.replace(year=day.year - years, day=28).isoformat()
+
+
 def replay_input(nav, quarters, prices, volumes):
     if set(nav) != set(FUNDS):
         raise ValueError("回测仅允许原五只基金")
+    ends = {full[-1][0] for _, full in nav.values()}
+    if len(ends) != 1:
+        raise ValueError("五只基金净值未同步")
+    end = ends.pop()
+    start = anniversary(end, 2)
+    calendar = [d for d in opendate if start <= d <= end]
+    # Use prior observations only for indicators. Preserve the original prospective anchor.
+    earliest = min(calendar[0], "2026-12-23")
+    warmup = 120
+    window = opendate[opendate.index(earliest) - warmup:opendate.index(end) + 1]
+    trading = set(opendate)
     paths = {}
-    days = None
     for code, (rows, full) in nav.items():
-        f = analyze(code, rows, full)
-        dates = [r[0] for r in f["series"]]
-        if days is not None and days != dates:
-            raise ValueError("基金交易日不一致")
-        days = dates
-        by_day = {r[0]: j for j, r in enumerate(full)}
+        # 024481 has a formation NAV followed by a gap. Only use its continuous daily history.
+        lower = max(window[0], rows[0][0]) if code == "024481" else window[0]
+        # Weekend accounting NAVs do not represent extra trading sessions.
+        full = [r for r in full if r[0] in trading]
+        sample = [r for r in full if r[0] >= lower]
+        if ([r[0] for r in sample] != [d for d in window if d >= lower]
+                or any(not math.isfinite(v) or v <= 0 for r in sample for v in r[1:3])):
+            raise ValueError(f"{code} 两年净值或预热数据不完整")
+        fund = PublicFund(code, sample)
+        series = [[str(x.date.date()), round(x.netvalue, 6), round(x.MA20, 6),
+                   round(x.MA60, 6) if i >= 59 else None]
+                  for i, x in enumerate(fund.price.itertuples()) if i >= 19]
         history_rows, past_vols = [], []
-        for i, row in enumerate(f["series"]):
-            prefix = f["series"][:i+1]
+        # First 40 rows only serve as return history for risk and volatility.
+        for i in range(40, len(series)):
+            prefix = series[:i+1]
             risk = risk_layers(code, prefix, quarters, prices, volumes)
-            vol = compute_volatility(full[:by_day[row[0]]+1], past_vols)
+            vol = compute_volatility(full[:len(full)-len(series)+i+1], past_vols)
             sector = risk["sector"] or {}
             history_rows.append(dict(episodeId=compute_episode_state(prefix)[0], volatility=vol,
                                      flags=risk["flags"], block=risk["block"],
                                      broad=[b["below"] if b else None for b in risk["broad"]],
                                      hot=(sector.get("crowding") or {}).get("hot")))
-        paths[code] = dict(series=f["series"], history=history_rows)
-    return paths
+        paths[code] = dict(series=series[40:], history=history_rows, prior=series[:40],
+                           eligible=max(earliest, FIRST) if code == "024481" else earliest)
+    return dict(paths=paths, dates=window[warmup:], start=calendar[0], middle=anniversary(end, 1))
 
 
 if __name__ == "__main__":
@@ -74,6 +102,9 @@ if __name__ == "__main__":
             if min(result["coverage"].values()) < 0.8 * result["observations"]:
                 raise ValueError("三层信号覆盖不足 80%，保留上期结果")
             comparison = result["comparison"]
+            coverage = comparison["twoYears"]["coverage"]
+            if sum(r["complete"] for r in coverage) < 0.8 * sum(r["observations"] for r in coverage):
+                raise ValueError("两年有效指标整体覆盖不足 80%，保留上期结果")
             previous = json.loads((ROOT / "frontend/src/research.json").read_text(encoding="utf8"))
             if comparison["full"]["end"] < previous["full"]["end"]:
                 raise ValueError("样本落后于已发布版本，保留原回测")
