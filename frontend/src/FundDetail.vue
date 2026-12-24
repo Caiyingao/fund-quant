@@ -178,7 +178,7 @@ const chartKeys = computed(() => {
       </div>
 
       <!-- Direct Action Card: 1-second answer -->
-      <section v-if="!row.publicOnly" class="decision-card" :class="'vcard-' + row.verdict">
+      <section class="decision-card" :class="'vcard-' + row.verdict">
         <div class="decision-top">
           <span class="decision-kicker">
             <TrendingUp v-if="row.verdict === 'buy'" :size="16" />
@@ -224,14 +224,10 @@ const chartKeys = computed(() => {
         <div class="holding-head">
           <span>{{ row.holdingLabel }}</span>
           <button class="inline-edit" @click="$emit('edit')">
-            <SlidersHorizontal :size="13" />{{ row.publicOnly ? '导入本机持仓' : '记定投 / 改持仓' }}
+            <SlidersHorizontal :size="13" />记定投 / 改持仓
           </button>
         </div>
-        <div v-if="row.publicOnly">
-          <strong>{{ money(fund.referenceValue) }}</strong>
-          <p class="empty-note">市值按 {{ fund.latest }} 正式净值计算。{{ row.changeLabel }}涨跌幅 {{ pct(row.changePct) }}{{ row.isLiveDecision ? ' 为盘中估算，未计入市值' : '' }}。</p>
-        </div>
-        <div v-else-if="row.holding.shares > 0" class="holding-grid">
+        <div v-if="row.holding.shares > 0" class="holding-grid">
           <div>
             <span>当前现值</span>
             <b>{{ money(row.holding.amount) }}</b>

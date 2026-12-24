@@ -1,8 +1,10 @@
-import { shallowRef } from 'vue'
-import { last, type EpisodeState, type Fund, type HoldingData, type HoldingLot, type PoolDraw } from './report'
+import { computed, onMounted, onUnmounted, shallowRef } from 'vue'
+import type { EpisodeState, Fund, HoldingData, HoldingLot, PoolDraw } from './report'
 
 export const TRACKING_START = '2026-12-23'
-const STORAGE_KEY = 'fundquant-local-v2'
+const TOKEN_KEY = 'fundquant.Caiyingao.fund-quant.session'
+const CONTENTS = 'https://api.github.com/repos/Caiyingao/fund-quant/contents/backend/holdings.json'
+const FUND_CODES = ['024481', '020900', '017470', '007491', '016874']
 const FEE30_CODES = new Set(['024481', '007491', '016874'])
 const ARM_RETURN_PCT = 10.0
 
@@ -21,7 +23,7 @@ export interface HoldingsFileEntry {
   peakProfit?: number
   halfDone?: boolean
   episode?: EpisodeState
-  lots?: HoldingLot[]
+  lots: HoldingLot[]
   pending?: PendingOrder
 }
 
@@ -159,7 +161,7 @@ function replayArm(
 
 export function resolveUserHolding(fund: Fund, portfolio: HoldingsFile | null): HoldingData {
   const entry: Partial<HoldingsFileEntry> = portfolio?.funds[fund.code] ?? {}
-  const latestNav = last(fund)[1]
+  const latestNav = fund.series.at(-1)![1]
   const lots = entry.lots ?? []
   const metrics = analyzeLots(fund.code, lots, latestNav, fund.forDay)
   const breakevenPct = metrics.netValue > 0 && metrics.cost > metrics.netValue
@@ -247,13 +249,14 @@ export function validDay(value: string) {
   return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === value && value <= beijingDay()
 }
 
-function parsePortfolio(raw: string): HoldingsFile {
-  const file: HoldingsFile = JSON.parse(raw)
+export function parsePortfolio(raw: unknown): HoldingsFile {
+  const file = raw as HoldingsFile
   const nonnegative = (v: number) => Number.isFinite(v) && v >= 0
   const valid = file && validDay(file.asOf) && file.asOf >= TRACKING_START && typeof file.note === 'string' &&
-    nonnegative(file.cashPool ?? 0) && Array.isArray(file.poolDraws ?? []) &&
+    nonnegative(file.cashPool!) && Array.isArray(file.poolDraws) &&
     (file.poolDraws ?? []).every(d => validDay(d.day) && nonnegative(d.amount)) &&
     file.funds && !Array.isArray(file.funds) && typeof file.funds === 'object' &&
+    Object.keys(file.funds).length === FUND_CODES.length && FUND_CODES.every(code => file.funds[code]) &&
     Object.entries(file.funds).every(([code, entry]) => {
       const pending = entry.pending
       const ep = entry.episode
@@ -272,39 +275,119 @@ function parsePortfolio(raw: string): HoldingsFile {
   return file
 }
 
+
+function apiError(status: number) {
+  if (status === 401) return 'GitHub 令牌无效或已过期，请重新授权。'
+  if (status === 403 || status === 429) return 'GitHub 限制访问，请检查仓库权限或稍后重试。'
+  if (status === 409 || status === 422) return '持仓已变更或提交被拒绝。请下拉刷新，核对后再保存。'
+  return 'GitHub 请求失败（' + status + '）'
+}
+
 export function usePortfolio() {
-  const holdings = shallowRef<HoldingsFile | null>(null)
-  const storageError = shallowRef('')
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (raw) holdings.value = parsePortfolio(raw)
-  } catch {
-    storageError.value = '无法读取本地持仓，请核对浏览器存储或导入备份。'
+  const remote = shallowRef<HoldingsFile | null>(null)
+  const version = shallowRef('')
+  const saving = shallowRef(false)
+  const reading = shallowRef(false)
+  const readError = shallowRef('')
+  const saveError = shallowRef('')
+  const token = shallowRef('')
+  const authorized = computed(() => !!token.value)
+  const checkedAt = shallowRef('')
+
+  function authorize(value: string) {
+    const key = value.trim()
+    if (key && !/^github_pat_[A-Za-z0-9_]+$/.test(key)) {
+      saveError.value = '请输入 GitHub 细粒度个人访问令牌。'
+      return false
+    }
+    try {
+      if (key) sessionStorage.setItem(TOKEN_KEY, key)
+      else sessionStorage.removeItem(TOKEN_KEY)
+    } catch {
+      saveError.value = '浏览器禁止会话存储，请允许后重试。'
+      return false
+    }
+    token.value = key
+    saveError.value = ''
+    return true
   }
 
-  function save(payload: HoldingsFile) {
+  async function sync() {
+    if (saving.value || reading.value) return
+    reading.value = true
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload))
-      holdings.value = payload
-      storageError.value = ''
+      const response = await fetch(CONTENTS + '?ref=main&t=' + Date.now(), {
+        cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(10000),
+      })
+      if (!response.ok) throw new Error(apiError(response.status))
+      const file = await response.json()
+      if (file.encoding !== 'base64' || !file.sha || typeof file.content !== 'string') throw new Error()
+      if (version.value !== file.sha) {
+        const bytes = Uint8Array.from(atob(file.content), c => c.charCodeAt(0))
+        remote.value = parsePortfolio(JSON.parse(new TextDecoder().decode(bytes)))
+        version.value = file.sha
+        saveError.value = ''
+      }
+      checkedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+      readError.value = ''
+    } catch {
+      readError.value = '未能核实 GitHub 最新持仓。暂时展示上次记录，暂停操作建议，请下拉重试。'
+    } finally {
+      reading.value = false
+    }
+  }
+
+  async function save(payload: HoldingsFile, baseVersion: string): Promise<boolean> {
+    if (saving.value) return false
+    if (!authorized.value || !baseVersion || version.value !== baseVersion || readError.value || reading.value) {
+      saveError.value = '暂时无法提交，请检查授权并刷新持仓。'
+      return false
+    }
+    saving.value = true
+    saveError.value = ''
+    try {
+      const raw = JSON.stringify(parsePortfolio(payload), null, 2) + '\n'
+      const bytes = new TextEncoder().encode(raw)
+      let text = ''
+      for (const byte of bytes) text += String.fromCharCode(byte)
+      const response = await fetch(CONTENTS, {
+        method: 'PUT', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(15000),
+        headers: { Accept: 'application/vnd.github+json', 'Content-Type': 'application/json', Authorization: 'Bearer ' + token.value },
+        body: JSON.stringify({ branch: 'main', sha: baseVersion, message: 'Update confirmed portfolio and pending transactions', content: btoa(text) }),
+      })
+      if (!response.ok) {
+        if (response.status === 401) authorize('')
+        saveError.value = apiError(response.status)
+        if (response.status === 409 || response.status === 422) readError.value = '请刷新并核对 GitHub 最新持仓，未覆盖远端数据。'
+        return false
+      }
+      const result = await response.json()
+      if (!result.content?.sha) throw new Error()
+      version.value = result.content.sha
+      remote.value = payload
+      checkedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
       return true
     } catch {
-      storageError.value = '本机存储不可用，持仓未保存。'
+      readError.value = '未收到保存确认，请先下拉刷新核对 GitHub，避免重复记账。'
       return false
+    } finally {
+      saving.value = false
     }
   }
 
-  async function importFile(file: File, codes: string[]) {
-    try {
-      const payload = parsePortfolio(await file.text())
-      const keys = Object.keys(payload.funds)
-      if (!keys.length || keys.some(code => !codes.includes(code))) throw new Error()
-      if (holdings.value && !window.confirm('导入会替换此浏览器的持仓，确认已备份并继续？')) return false
-      return save(payload)
-    } catch {
-      storageError.value = '文件无效，请选择本项目的本地持仓备份。'
-      return false
-    }
+  let timer: number
+  function syncVisible() {
+    if (!document.hidden) void sync()
   }
-  return { holdings, storageError, save, importFile }
+  onMounted(() => {
+    try { token.value = sessionStorage.getItem(TOKEN_KEY) ?? '' } catch { token.value = '' }
+    void sync()
+    timer = window.setInterval(syncVisible, 5 * 60_000)
+    document.addEventListener('visibilitychange', syncVisible)
+  })
+  onUnmounted(() => {
+    clearInterval(timer)
+    document.removeEventListener('visibilitychange', syncVisible)
+  })
+  return { remote, version, readError, saveError, reading, saving, checkedAt, authorized, authorize, save, sync }
 }

@@ -10,12 +10,12 @@ import FundDetail from './FundDetail.vue'
 import HoldingsPage from './HoldingsPage.vue'
 
 const { data, now, current, select, expired, loading, error, refresh } = useReport()
-const { holdings, storageError, save, importFile } = usePortfolio()
-const overview = computed(() => market(data.value?.pulse, now.value, error.value))
-const rows = computed(() => data.value
+const { remote, version, reading, saving, readError, saveError, checkedAt, authorized, authorize, sync, save } = usePortfolio()
+const holdings = computed(() => remote.value ?? data.value?.portfolio)
+const overview = computed(() => market(data.value?.pulse, now.value, error.value || !remote.value || !!readError.value))
+const rows = computed(() => data.value && holdings.value
   ? buildAllDecisions(data.value.funds, overview.value, holdings.value)
   : [])
-const hasPositions = computed(() => rows.value.some(r => !r.publicOnly))
 const chosen = computed(() => rows.value.find(row => row.fund.code === current.value?.code) ?? rows.value[0])
 const guide = useTemplateRef<HTMLDialogElement>('guide')
 const detail = useTemplateRef<HTMLElement>('detail')
@@ -49,7 +49,7 @@ function cancelPull() {
 
 function startPull(event: TouchEvent) {
   cancelPull()
-  if (loading.value || window.scrollY > 0 || event.touches.length !== 1) return
+  if (loading.value || reading.value || saving.value || window.scrollY > 0 || event.touches.length !== 1) return
   if (event.target instanceof Element && event.target.closest('input, textarea, select, dialog, canvas, [contenteditable]')) return
   touchOrigin = event.touches[0]
   window.addEventListener('touchmove', movePull, { passive: false })
@@ -73,13 +73,15 @@ function endPull() {
 }
 
 async function refreshReport() {
-  if (loading.value) return
+  if (loading.value || reading.value || saving.value) return
   clearTimeout(hideMessage)
   const previous = data.value?.pulse?.generated ?? data.value?.generated
   refreshMessage.value = '正在刷新…'
-  await refresh()
+  const previousVersion = version.value
+  await Promise.all([refresh(), sync()])
   const latest = data.value?.pulse?.generated ?? data.value?.generated
-  refreshMessage.value = error.value ? '刷新失败，请重试' : latest === previous ? '暂无新报告' : '报告已更新'
+  refreshMessage.value = error.value || readError.value ? '刷新失败，请重试'
+    : previousVersion !== version.value ? '持仓已更新' : latest === previous ? '已是最新' : '报告已更新'
   hideMessage = window.setTimeout(() => { refreshMessage.value = '' }, 1600)
 }
 
@@ -134,8 +136,8 @@ function choose(code: string) {
         <button class="manual" title="规则说明" aria-label="规则说明" @click="guide?.showModal()">
           <BookOpen :size="16" /><span class="manual-text">规则说明</span>
         </button>
-        <button class="icon" title="刷新" aria-label="刷新报告" :disabled="loading" @click="refreshReport">
-          <RefreshCw :size="16" :class="{ spin: loading }" />
+        <button class="icon" title="刷新" aria-label="刷新报告" :disabled="loading || reading || saving" @click="refreshReport">
+          <RefreshCw :size="16" :class="{ spin: loading || reading }" />
         </button>
       </div>
     </div>
@@ -149,7 +151,7 @@ function choose(code: string) {
         {{ pullDistance >= pullThreshold ? '松开刷新' : '下拉刷新' }}
       </template>
       <template v-else>
-        <RefreshCw v-if="loading" :size="16" class="spin" />
+        <RefreshCw v-if="loading || reading" :size="16" class="spin" />
         {{ refreshMessage }}
       </template>
     </div>
@@ -158,14 +160,22 @@ function choose(code: string) {
   <main class="wrap">
     <p v-if="error" role="alert" class="alert">刷新失败，暂停盘中信号。当前数据仅供复盘，请重新刷新。</p>
 
+    <p v-if="readError" role="alert" class="alert">{{ readError }}</p>
+    <p v-else-if="!remote && data" role="status" class="wait">正在核对 GitHub 最新持仓…</p>
     <HoldingsPage
-      v-if="data && page === 'holdings'"
+      v-if="data && holdings && page === 'holdings'"
       :funds="data.funds"
       :rows="rows"
       :portfolio="holdings"
       :save="save"
-      :import-file="importFile"
-      :storage-error="storageError"
+      :version="version"
+      :reading="reading"
+      :saving="saving"
+      :authorized="authorized"
+      :authorize="authorize"
+      :save-error="saveError"
+      :read-error="readError"
+      :checked-at="checkedAt"
     />
 
     <div v-else-if="data && chosen" class="layout">
@@ -174,10 +184,9 @@ function choose(code: string) {
           :rows="rows"
           :market="overview"
           :cash-pool="holdings?.cashPool ?? 0"
-          :connected="hasPositions"
           @edit="setPage('holdings')"
         />
-        <FundList :public-view="!hasPositions" :rows="rows" :code="chosen.fund.code" @select="choose" />
+        <FundList :rows="rows" :code="chosen.fund.code" @select="choose" />
       </aside>
       <div id="fund-detail" ref="detail" tabindex="-1">
         <FundDetail
@@ -191,7 +200,7 @@ function choose(code: string) {
 
     <p v-else-if="!error" class="wait">正在读取五只基金的最新净值与持仓建议…</p>
     <footer>
-      <span v-if="data">北京时间 {{ (data.pulse?.generated ?? data.generated).slice(0, 16).replace('T', ' ') }} 更新</span>
+      <span v-if="data">行情 {{ (data.pulse?.generated ?? data.generated).slice(0, 16).replace('T', ' ') }} 更新<span v-if="checkedAt && !readError"> · 持仓 {{ checkedAt }} 核对</span></span>
       <a href="https://github.com/Caiyingao/fund-quant">FundQuant · xalpha {{ data?.engine }} · experimental ↗</a>
     </footer>
   </main>
@@ -199,7 +208,7 @@ function choose(code: string) {
   <dialog ref="guide">
     <button class="icon close" aria-label="关闭" @click="guide?.close()"><X :size="18" /></button>
     <h2>今日买卖规则说明</h2>
-    <p>公开基准用基准日市值折算固定份额，再用最新正式净值计算市值。盘中估算不计入市值。本机导入的持仓、成本、现金池和交易记录只保存在当前浏览器。可在「持仓编辑」导出备份，换设备后手动导入。估算过期或缺失时暂停个人操作提示。</p>
+    <p>持仓直接从 GitHub 读取。市值按确认份额和最新正式净值计算，盘中估算单独展示。随机定投或减仓后在「持仓编辑」登记，确认份额后入账。下拉刷新可同步最新持仓和行情。</p>
 
     <h3>一、三态滞回风控（绝不带亏卖出 + 利润保护）</h3>
     <ol>

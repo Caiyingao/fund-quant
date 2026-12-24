@@ -1,4 +1,4 @@
-"""Publish NAVs, fixed-position reference values and benchmark simulations."""
+"""Publish NAVs, current portfolio values and benchmark simulations."""
 import json
 import math
 import re
@@ -284,32 +284,36 @@ def analyze(code, rows, full_rows):
     )
 
 
-def reference_value(rows, nav_date, amount):
-    """Use unadjusted NAVs for a fixed position. Estimates never change the reference."""
-    base_nav = next((r[1] for r in rows if r[0] == nav_date), None)
-    if base_nav is None or base_nav <= 0 or not math.isfinite(amount) or amount <= 0:
-        raise ValueError("缺少有效的基准市值或对应日期的正式单位净值")
+def portfolio_snapshot(funds):
+    """Revalue confirmed lots only. Do not post valuations back as transactions."""
+    portfolio = json.loads(Path(__file__).with_name("holdings.json").read_text(encoding="utf8"))
+    if set(portfolio["funds"]) != set(FUNDS):
+        raise ValueError("持仓代码与基金列表不符")
     cents = Decimal("0.01")
-    units = (Decimal(str(amount)) / Decimal(str(base_nav))).quantize(cents, rounding=ROUND_HALF_UP)
-    return float((units * Decimal(str(rows[-1][1]))).quantize(cents, rounding=ROUND_HALF_UP))
+    for fund in funds:
+        entry = portfolio["funds"][fund["code"]]
+        shares = sum(Decimal(str(lot["shares"])) for lot in entry["lots"])
+        cost = sum(Decimal(str(lot["cost"])) for lot in entry["lots"])
+        nav = Decimal(str(fund["series"][-1][1]))
+        value = (shares * nav).quantize(cents, rounding=ROUND_HALF_UP)
+        entry["amount"] = float(value)
+        entry["returnPct"] = float(((value / cost - 1) * 100).quantize(cents, rounding=ROUND_HALF_UP)) if cost else 0
+    return portfolio
 
 
 if __name__ == "__main__":
     with ThreadPoolExecutor(max_workers=5) as pool:
         records = list(pool.map(download, FUNDS))
     funds = [analyze(code, rows, full_rows) for code, (rows, full_rows) in zip(FUNDS, records)]
-    baseline = json.loads(Path(__file__).with_name("holdings.json").read_text(encoding="utf8"))
-    for fund, (rows, _) in zip(funds, records):
-        fund["referenceDate"] = baseline["navDate"]
-        fund["referenceValue"] = reference_value(rows, baseline["navDate"], baseline["values"][fund["code"]])
     report = dict(
         generated=NOW.isoformat(timespec="seconds"),
         engine=xa.__version__,
         start=FIRST,
-        scope="market-only",
+        scope="portfolio",
+        portfolio=portfolio_snapshot(funds),
         funds=funds,
     )
     dest = ROOT / "frontend/public/report.json"
     dest.parent.mkdir(exist_ok=True)
     dest.write_text(json.dumps(report, ensure_ascii=False, allow_nan=False, separators=(",", ":")), encoding="utf8")
-    print("公开行情与基准回测生成完成", len(funds), "只基金")
+    print("持仓、行情与基准回测生成完成", len(funds), "只基金")

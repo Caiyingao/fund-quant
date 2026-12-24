@@ -444,7 +444,7 @@ def window(now):
 
 def publish():
     report = json.loads((PUBLIC / "report.json").read_text(encoding="utf8"))
-    if report.get("scope") != "market-only":
+    if report.get("scope") != "portfolio":
         raise ValueError("请先重新生成公开行情报告")
     funds = report["funds"]
     if [f["code"] for f in funds] != list(FUNDS):

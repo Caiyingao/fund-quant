@@ -8,7 +8,6 @@ const props = defineProps<{
   rows: DecisionRow[]
   market: Market
   cashPool: number
-  connected: boolean
 }>()
 
 defineEmits<{ edit: [] }>()
@@ -17,7 +16,6 @@ const summary = computed(() => {
   const rows = props.rows
   const dates = new Set(rows.map(r => r.fund.latest))
   const date = dates.size === 1 ? rows[0].fund.latest : '各基金最新'
-  const referenceTotal = rows.reduce((sum, row) => sum + row.fund.referenceValue, 0)
   const totalAmount = rows.reduce((s, r) => s + r.holding.amount, 0)
   const totalCost = rows.reduce((s, r) => s + r.holding.cost, 0)
   const totalProfit = totalAmount - totalCost
@@ -41,9 +39,9 @@ const summary = computed(() => {
   const core = parts.length ? parts.join(' · ') : '全部不动'
   const st = props.market.status
   const suffix = st === '已收盘' ? '（已过 15:00）' : st === '休市' ? '（今日休市）' : st === '尾盘' ? '（以快照截止时间为准）' : ''
-  const headline = !props.connected ? money(referenceTotal) : `今天：${core}${suffix}`
+  const headline = `今天：${core}${suffix}`
 
-  const nextLook = !props.connected ? '按 ' + rows[0].fund.referenceDate + ' 的市值折算固定份额，未计入盘中估算。' : st === '已收盘'
+  const nextLook = st === '已收盘'
     ? '明天 14:45 看尾盘估算'
     : st === '休市'
       ? '下个交易日 14:45 看尾盘估算'
@@ -75,7 +73,6 @@ const timing = computed(() => {
     return `${live.length} 只估算有效 · 最早 ${end.slice(11, 19)} 到期`
   }
   if (current) return '点开单只查看原因与临界线'
-  if (!props.connected) return '市值仅随正式净值更新'
   return summary.value.nextLook
 })
 </script>
@@ -86,17 +83,17 @@ const timing = computed(() => {
       <path v-for="n in 22" :key="n" :d="'M90 230 C235 ' + (210 - n * 5) + ' 265 ' + (270 - n * 9) + ' 385 ' + (12 - n * 3)" />
     </svg>
     <div class="meta">
-      <span>{{ connected ? '本机持仓' : '基准总市值' }} · {{ summary.date }} 净值</span>
+      <span>我的持仓 · {{ summary.date }} 净值</span>
       <button class="edit-btn" @click="$emit('edit')">
         <SlidersHorizontal :size="13" />
-        {{ connected ? '编辑持仓' : '导入持仓' }}
+        编辑持仓
       </button>
     </div>
 
-    <h1 :class="{ reference: !connected }">{{ summary.headline }}</h1>
+    <h1>{{ summary.headline }}</h1>
     <p class="next-look">{{ summary.nextLook }}</p>
 
-    <div v-if="connected" class="totals">
+    <div class="totals">
       <div>
         <b :class="{ mint: summary.buyCount }">{{ summary.buyCount }}</b> 只
         <span>加仓 · {{ cashPool > 0 ? money(summary.totalBuyAmt) : '暂无预算' }}</span>
@@ -111,9 +108,9 @@ const timing = computed(() => {
       </div>
     </div>
 
-    <div v-if="connected" class="asset-bar">
+    <div class="asset-bar">
       <div class="asset-main">
-        <span class="asset-label">本机市值 / 现金池 {{ money(cashPool) }}</span>
+        <span class="asset-label">持仓市值 / 现金池 {{ money(cashPool) }}</span>
         <strong>{{ money(summary.totalAmount) }}</strong>
       </div>
       <div class="asset-sub">
@@ -179,8 +176,6 @@ h1 {
   font-size: clamp(20px, 5vw, 23px);
   letter-spacing: -.3px;
 }
-h1.reference { font-size: 32px; font-variant-numeric: tabular-nums; letter-spacing: -.7px; }
-h1.reference + .next-look { margin-bottom: 0; }
 .next-look {
   font-size: 12.5px;
   color: #bce4d6;

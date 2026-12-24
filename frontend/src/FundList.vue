@@ -3,15 +3,15 @@ import { ChevronRight } from '@lucide/vue'
 import { money, pct } from './report'
 import type { DecisionRow } from './conditions'
 
-defineProps<{ rows: DecisionRow[]; code: string; publicView: boolean }>()
+defineProps<{ rows: DecisionRow[]; code: string }>()
 defineEmits<{ select: [code: string] }>()
 </script>
 
 <template>
   <section class="list" aria-label="五只基金今日操作列表">
     <div class="line head">
-      <span>{{ publicView ? '基金 / 行情' : '基金 / 持仓与原因' }}</span>
-      <span>{{ publicView ? '基准市值 / 净值日' : '今日操作' }}</span>
+      <span>基金 / 持仓与原因</span>
+      <span>今日操作</span>
     </div>
     <button
       v-for="row in rows"
@@ -29,8 +29,7 @@ defineEmits<{ select: [code: string] }>()
           </em>
         </span>
         <span class="holding-line">
-          <template v-if="row.publicOnly">正式净值 {{ row.nav.toFixed(4) }}</template>
-          <template v-else-if="row.holding.shares > 0">
+          <template v-if="row.holding.shares > 0">
             {{ money(row.holding.amount) }}
             <b v-if="row.holding.returnPct !== null" :class="row.holding.returnPct >= 0 ? 'up' : 'down'">
               {{ pct(row.holding.returnPct, 1) }}
@@ -39,22 +38,17 @@ defineEmits<{ select: [code: string] }>()
           </template>
           <template v-else>{{ row.holdingLabel }}</template>
         </span>
-        <span v-if="!row.publicOnly" class="plain-hint">{{ row.plainHint }}</span>
+        <span class="plain-hint">{{ row.plainHint }}</span>
       </span>
 
-      <span v-if="row.publicOnly" class="action-col">
-        <strong>{{ money(row.fund.referenceValue) }}</strong>
-        <small class="src">{{ publicView ? '' : '公开基准 · ' }}{{ row.fund.latest.slice(5) }}</small>
-      </span>
-      <span v-else class="action-col">
+      <span class="action-col">
         <span class="badge" :class="'v-' + row.verdict">{{ row.verdictLabel }}</span>
         <small class="src">{{ row.sourceTag }}</small>
       </span>
       <ChevronRight :size="15" class="arrow" />
     </button>
 
-    <div v-if="publicView" class="tip">导入本机持仓后，可按实际份额、成本和可用预算查看个人建议。公开基准不随本机交易改变。</div>
-    <div v-else class="tip">
+    <div class="tip">
       <p><strong>加仓</strong>先看走势是否企稳，再看可用预算。现金池为零时不加仓。</p>
       <p><strong>减仓</strong>模型只在利润保护已开启、扣费后盈利至少 3% 时考虑减仓，未满 7 天的份额不计入。</p>
     </div>

@@ -1,10 +1,118 @@
 {
-  "navDate": "2026-12-22",
-  "values": {
-    "024481": 8901.01,
-    "020900": 10375.91,
-    "017470": 13715.90,
-    "007491": 13677.76,
-    "016874": 9038.12
+  "asOf": "2026-12-23",
+  "cashPool": 0,
+  "poolDraws": [],
+  "note": "按已确认份额记账，市值和收益按最新正式净值重算。",
+  "funds": {
+    "024481": {
+      "amount": 8493.58,
+      "returnPct": -49.68,
+      "extraCash": 0,
+      "armed": false,
+      "peakProfit": 0,
+      "halfDone": false,
+      "episode": {
+        "id": 0,
+        "buys": 0,
+        "addDone": false,
+        "lastNav": 0
+      },
+      "lots": [
+        {
+          "confirmDate": null,
+          "shares": 8799.81,
+          "cost": 16877.98,
+          "heldBy": "2026-02-28"
+        }
+      ]
+    },
+    "020900": {
+      "amount": 9934.17,
+      "returnPct": -44.71,
+      "extraCash": 0,
+      "armed": false,
+      "peakProfit": 0,
+      "halfDone": false,
+      "episode": {
+        "id": 0,
+        "buys": 0,
+        "addDone": false,
+        "lastNav": 0
+      },
+      "lots": [
+        {
+          "confirmDate": null,
+          "shares": 4930.11,
+          "cost": 17966.57,
+          "heldBy": "2026-02-28"
+        }
+      ]
+    },
+    "017470": {
+      "amount": 13354.14,
+      "returnPct": -29.45,
+      "extraCash": 0,
+      "armed": false,
+      "peakProfit": 0,
+      "halfDone": false,
+      "episode": {
+        "id": 0,
+        "buys": 0,
+        "addDone": false,
+        "lastNav": 0
+      },
+      "lots": [
+        {
+          "confirmDate": null,
+          "shares": 6436.97,
+          "cost": 18928.61,
+          "heldBy": "2026-02-28"
+        }
+      ]
+    },
+    "007491": {
+      "amount": 13202.53,
+      "returnPct": -24.52,
+      "extraCash": 0,
+      "armed": false,
+      "peakProfit": 0,
+      "halfDone": false,
+      "episode": {
+        "id": 0,
+        "buys": 0,
+        "addDone": false,
+        "lastNav": 0
+      },
+      "lots": [
+        {
+          "confirmDate": null,
+          "shares": 3753.81,
+          "cost": 17491.56,
+          "heldBy": "2026-02-28"
+        }
+      ]
+    },
+    "016874": {
+      "amount": 8721.16,
+      "returnPct": -52.1,
+      "extraCash": 0,
+      "armed": false,
+      "peakProfit": 0,
+      "halfDone": false,
+      "episode": {
+        "id": 0,
+        "buys": 0,
+        "addDone": false,
+        "lastNav": 0
+      },
+      "lots": [
+        {
+          "confirmDate": null,
+          "shares": 10672.0,
+          "cost": 18207.04,
+          "heldBy": "2026-02-28"
+        }
+      ]
+    }
   }
 }

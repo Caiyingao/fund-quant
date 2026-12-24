@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, shallowRef, useTemplateRef, watch } from 'vue'
-import { ChevronDown, ChevronRight, Wallet, X, Download, Upload } from '@lucide/vue'
+import { ChevronDown, ChevronRight, Wallet, X, Download, KeyRound } from '@lucide/vue'
 import { last, money, pct, price, signedMoney, type Fund } from './report'
 import type { DecisionRow } from './conditions'
 import { beijingDay, validDay, calibrateLots, resolveUserHolding, TRACKING_START,
@@ -9,10 +9,16 @@ import { beijingDay, validDay, calibrateLots, resolveUserHolding, TRACKING_START
 const props = defineProps<{
   funds: Fund[]
   rows: DecisionRow[]
-  portfolio: HoldingsFile | null
-  storageError: string
-  save: (payload: HoldingsFile) => boolean
-  importFile: (file: File, codes: string[]) => Promise<boolean>
+  portfolio: HoldingsFile
+  version: string
+  reading: boolean
+  saving: boolean
+  authorized: boolean
+  authorize: (token: string) => boolean
+  save: (payload: HoldingsFile, baseVersion: string) => Promise<boolean>
+  readError: string
+  saveError: string
+  checkedAt: string
 }>()
 
 interface FundDraft {
@@ -32,6 +38,20 @@ const drafts = reactive<Record<string, FundDraft>>({})
 const side = shallowRef<'buy' | 'sell'>('buy')
 const cashPoolInput = ref('0')
 const toast = ref('')
+const tokenInput = shallowRef('')
+const editing = shallowRef(false)
+const submitting = shallowRef(false)
+const baseVersion = shallowRef('')
+const conflict = computed(() => editing.value && baseVersion.value !== props.version && !submitting.value)
+const blocked = computed(() => props.saving || props.reading || !!props.readError || !props.version || conflict.value)
+const settings = useTemplateRef<HTMLDialogElement>('settings')
+
+function configureToken() {
+  if (!tokenInput.value.trim() || !props.authorize(tokenInput.value)) return
+  tokenInput.value = ''
+  settings.value?.close()
+  showToast('已设置本次会话的令牌，请确认并保存记录')
+}
 
 function showToast(msg: string) {
   toast.value = msg
@@ -40,7 +60,13 @@ function showToast(msg: string) {
   }, 3200)
 }
 
+function markEdited(event: Event) {
+  if (event.target instanceof HTMLInputElement) editing.value = true
+}
+
 function syncDrafts() {
+  baseVersion.value = props.version
+  editing.value = false
   const pool = props.portfolio?.cashPool ?? 0
   cashPoolInput.value = pool > 0 ? pool.toFixed(2) : '0'
   for (const f of props.funds) {
@@ -60,17 +86,23 @@ function syncDrafts() {
   }
 }
 
-watch(() => props.portfolio, syncDrafts, { immediate: true })
+watch(() => props.version, () => {
+  if (!editing.value || submitting.value) syncDrafts()
+}, { immediate: true })
 
-const publicView = computed(() => props.rows.every(r => r.publicOnly))
+function reloadDrafts() {
+  if (!window.confirm('放弃未保存的输入，按 GitHub 最新持仓重新填写？')) return
+  for (const code in drafts) delete drafts[code]
+  syncDrafts()
+}
+
 const totals = computed(() => {
-  const reference = props.funds.reduce((sum, f) => sum + f.referenceValue, 0)
   const amount = props.rows.reduce((s, r) => s + r.holding.amount, 0)
   const cost = props.rows.reduce((s, r) => s + r.holding.cost, 0)
   const profit = amount - cost
   const ret = cost > 0 ? (amount / cost - 1) * 100 : null
   const pool = Math.max(0, Number(cashPoolInput.value) || 0)
-  return { amount, cost, profit, ret, pool, reference }
+  return { amount, cost, profit, ret, pool }
 })
 
 function onAmountOrRetChange(code: string) {
@@ -108,7 +140,12 @@ const pending = computed(() => props.portfolio?.funds[fund.value.code]?.pending)
 const pendingTotal = computed(() => Object.values(props.portfolio?.funds ?? {})
   .reduce((sum, e) => sum + (e.pending?.side === 'buy' ? e.pending.amount : 0), 0))
 
-function saveEntry(entry?: HoldingsFileEntry, pool = Number(cashPoolInput.value), draw = 0) {
+async function saveEntry(entry?: HoldingsFileEntry, pool = Number(cashPoolInput.value), draw = 0) {
+  if (blocked.value || submitting.value) return false
+  if (!props.authorized) {
+    settings.value?.showModal()
+    return false
+  }
   if (!Number.isFinite(pool) || pool < 0) {
     showToast('请输入有效的现金池余额')
     return false
@@ -117,32 +154,48 @@ function saveEntry(entry?: HoldingsFileEntry, pool = Number(cashPoolInput.value)
   if (entry) funds[fund.value.code] = entry
   const poolDraws = [...(props.portfolio?.poolDraws ?? [])]
   if (draw > 0) poolDraws.push({ day: beijingDay(), amount: draw })
-  return props.save({
+  // Values are convenient snapshots. Shares and costs come only from confirmed lots.
+  for (const f of props.funds) {
+    const e = funds[f.code]
+    const shares = e.lots.reduce((sum, lot) => sum + lot.shares, 0)
+    const cost = e.lots.reduce((sum, lot) => sum + lot.cost, 0)
+    const amount = cents(shares * last(f)[1])
+    funds[f.code] = { ...e, amount, returnPct: cost > 0 ? cents((amount / cost - 1) * 100) : 0 }
+  }
+  submitting.value = true
+  const saved = await props.save({
     asOf: beijingDay(), funds, cashPool: cents(pool), poolDraws,
-    note: '本机记录，份额以实际确认为准',
-  })
+    note: '按已确认份额记账，市值和收益按最新正式净值重算。',
+  }, baseVersion.value)
+  submitting.value = false
+  if (saved) syncDrafts()
+  return saved
 }
 
-function recordPending() {
+async function saveCash() {
+  if (await saveEntry()) showToast('现金池已保存到 GitHub')
+}
+
+async function recordPending() {
   const code = fund.value.code
   const amount = cents(Number(draft.value.quickAmount[side.value]))
   if (pending.value || !Number.isFinite(amount) || amount <= 0) return showToast('请填写有效金额')
   if (side.value === 'sell' && !current.value.holding.shares) return showToast('当前没有可减仓份额')
   const entry = props.portfolio?.funds[code] ?? { amount: 0, returnPct: 0, extraCash: 0, lots: [] }
-  if (saveEntry({ ...entry, pending: { side: side.value, amount, day: beijingDay(), tier: current.value.dcaTier } })) {
+  if (await saveEntry({ ...entry, pending: { side: side.value, amount, day: beijingDay(), tier: current.value.dcaTier } })) {
     draft.value.quickAmount[side.value] = ''
-    showToast('已记为待确认，持仓未变')
+    showToast('已同步至 GitHub，等待确认份额')
   }
 }
 
-function cancelPending() {
+async function cancelPending() {
   const entry = props.portfolio?.funds[fund.value.code]
-  if (entry?.pending && window.confirm('撤销本机待确认记录？此操作不会撤销支付宝订单。')) {
-    if (saveEntry({ ...entry, pending: undefined })) showToast('已撤销本机记录')
+  if (entry?.pending && window.confirm('撤销 GitHub 上的待确认记录？此操作不会撤销支付宝订单。')) {
+    if (await saveEntry({ ...entry, pending: undefined })) showToast('已撤销 GitHub 待确认记录')
   }
 }
 
-function confirmOrder() {
+async function confirmOrder() {
   const order = pending.value
   if (!order) return
   const d = draft.value
@@ -170,20 +223,20 @@ function confirmOrder() {
   const pool = Number(cashPoolInput.value)
   const draw = buy ? Math.min(pool, amount) : 0
   if (buy && amount > pool && !window.confirm('本次需从现金池外追加 ' + money(amount - pool) + '，确认按实际成交记录入账？')) return
-  if (saveEntry({
+  if (await saveEntry({
     amount: value, returnPct: cost > 0 ? cents((value / cost - 1) * 100) : 0,
     lots, episode, extraCash: h.extraCash, armed: nextShares > 0 && h.armed,
     peakProfit: nextShares > 0 ? h.peakProfit : 0,
     halfDone: nextShares > 0 && (h.halfDone || (!buy && h.armed && shares >= h.shares * 0.3)),
   }, pool - draw, draw)) {
-    d.confirmedShares = ''
-    d.confirmDay = ''
+    draft.value.confirmedShares = ''
+    draft.value.confirmDay = ''
     d.quickAmount[order.side] = ''
-    showToast('已按确认份额更新本机持仓')
+    showToast('已按确认份额更新 GitHub 持仓')
   }
 }
 
-function submitCalibration() {
+async function submitCalibration() {
   const d = draft.value
   const h = current.value.holding
   const amount = cents(Number(d.amount))
@@ -205,31 +258,13 @@ function submitCalibration() {
     }
   }
   lots.sort((a,b) => (a.confirmDate ?? '').localeCompare(b.confirmDate ?? ''))
-  if (saveEntry({ amount: navAmount, returnPct: cents((navAmount / cost - 1) * 100), extraCash, lots,
-    armed: h.armed, peakProfit: h.peakProfit, halfDone: h.halfDone, episode: h.episode })) showToast('本机持仓已校准')
+  if (await saveEntry({ amount: navAmount, returnPct: cents((navAmount / cost - 1) * 100), extraCash, lots,
+    armed: h.armed, peakProfit: h.peakProfit, halfDone: h.halfDone, episode: h.episode })) showToast('已校准并保存到 GitHub')
 }
 
-function clearPosition() {
-  if (window.confirm('确定清零这只基金的本机持仓？')) {
-    saveEntry({ amount: 0, returnPct: 0, extraCash: 0, lots: [] })
-  }
-}
-
-const importing = shallowRef(false)
-
-async function importBackup(event: Event) {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  if (!file || importing.value) return
-  importing.value = true
-  const imported = await props.importFile(file, props.funds.map(f => f.code))
-  importing.value = false
-  input.value = ''
-  if (imported) {
-    for (const code in drafts) delete drafts[code]
-    syncDrafts()
-    settings.value?.close()
-    showToast('已从本机导入持仓')
+async function clearPosition() {
+  if (window.confirm('确定清零这只基金的 GitHub 持仓？')) {
+    if (await saveEntry({ amount: 0, returnPct: 0, extraCash: 0, lots: [] })) showToast('已清零并同步至 GitHub')
   }
 }
 
@@ -245,8 +280,6 @@ function downloadBackup() {
 
 const rowMap = computed(() => Object.fromEntries(props.rows.map(r => [r.fund.code, r])))
 
-const picker = useTemplateRef<HTMLInputElement>('picker')
-const settings = useTemplateRef<HTMLDialogElement>('settings')
 const selectedCode = shallowRef(props.funds[0]?.code)
 const fund = computed(() => props.funds.find(f => f.code === selectedCode.value) ?? props.funds[0])
 const current = computed(() => rowMap.value[fund.value.code])
@@ -278,44 +311,50 @@ function chooseMode(key: typeof modes[number]['key']) {
     <section class="panel overview">
       <div class="summary">
         <div class="summary-top">
-          <h1>{{ publicView ? '公开基准市值' : '本机持仓市值' }}（元）</h1>
-          <button type="button" class="connection" :class="{ connected: portfolio }" @click="settings?.showModal()">
-            <span aria-hidden="true"></span>{{ portfolio ? '本机备份' : '导入持仓' }}<ChevronRight :size="14"/>
+          <h1>持仓总市值（元）</h1>
+          <button type="button" class="connection" :class="{ connected: authorized }" :disabled="saving" @click="settings?.showModal()">
+            <span aria-hidden="true"></span>{{ authorized ? '编辑授权' : '授权编辑' }}<ChevronRight :size="14"/>
           </button>
         </div>
-        <strong class="total">{{ money(publicView ? totals.reference : totals.amount) }}</strong>
-        <p v-if="publicView" class="base-notice">基准只展示市值。请导入备份或校准实际持仓。</p>
-        <div v-else class="stats-line">
+        <strong class="total">{{ money(totals.amount) }}</strong>
+        <div class="stats-line">
           <div>估算总成本<b>{{ money(totals.cost) }}</b></div>
           <div>累计盈亏 <span v-if="totals.ret !== null">{{ pct(totals.ret, 1) }}</span>
             <b :class="totals.profit < 0 ? 'loss' : 'gain'">{{ signedMoney(totals.profit) }}</b>
           </div>
         </div>
       </div>
-      <div class="pool">
+      <div class="pool" :inert="saving" @input="editing = true">
         <label for="cash"><Wallet :size="17"/>现金池</label>
         <div class="amount-field">
           <span>¥</span>
           <input id="cash" v-model="cashPoolInput" type="number" min="0" step="0.01" inputmode="decimal" aria-label="现金池余额（元）"/>
         </div>
-        <button class="secondary" type="button" @click="saveEntry() && showToast('现金池已保存')">保存余额</button>
+        <button class="secondary" type="button" :disabled="blocked" @click="saveCash">保存余额</button>
       </div>
     </section>
-    <div v-if="storageError || toast" class="feedback" role="status">{{ storageError || toast }}</div>
-    <nav class="panel funds" aria-label="选择编辑的基金">
+    <div v-if="conflict" class="feedback error" role="alert">
+      GitHub 持仓已变化，当前草稿没有提交。
+      <button type="button" @click="reloadDrafts">载入新持仓</button>
+    </div>
+    <div v-else-if="saving || saveError || toast" class="feedback" :class="{ error: !!saveError }" role="status">
+      {{ saving ? '正在保存到 GitHub…' : saveError || toast }}
+      <button v-if="saveError && !saving" type="button" @click="settings?.showModal()">检查授权</button>
+    </div>
+    <nav :inert="saving" class="panel funds" aria-label="选择编辑的基金">
       <h2>我的基金 <small>{{ funds.length }} 只</small></h2>
       <button v-for="r in rows" :key="r.fund.code" type="button" :aria-pressed="fund.code === r.fund.code"
         @click="selectedCode = r.fund.code">
         <span><strong>{{ r.name }}</strong><small>{{ r.fund.code }}</small></span>
-        <b>{{ r.publicOnly ? '基准 ' + money(r.fund.referenceValue) : money(r.holding.amount) }}</b>
+        <b>{{ money(r.holding.amount) }}</b>
         <ChevronRight :size="16"/>
       </button>
     </nav>
 
-    <article v-if="fund && draft && current" class="panel editor">
+    <article v-if="fund && draft && current" class="panel editor" :inert="saving" @input="markEdited">
       <div class="fund-title">
         <h2>{{ current.name }}</h2>
-        <span v-if="!current.publicOnly" class="badge" :class="'v-' + current.verdict">{{ current.verdictLabel }}</span>
+        <span class="badge" :class="'v-' + current.verdict">{{ current.verdictLabel }}</span>
         <label class="picker">
           <span>切换基金</span><ChevronDown :size="16"/>
           <select v-model="selectedCode" aria-label="切换基金">
@@ -324,8 +363,7 @@ function chooseMode(key: typeof modes[number]['key']) {
         </label>
       </div>
       <p class="metadata">{{ fund.code }}　{{ fund.latest.slice(5) }} 净值 {{ price(last(fund)[1]) }} · {{ pending ? '交易待确认' : current.holding.shares ? '持有中' : '暂无持仓' }}</p>
-      <p v-if="current.publicOnly" class="hint">公开基准 {{ money(fund.referenceValue) }} · 尚未录入本机持仓</p>
-      <div v-else class="position">
+      <div class="position">
         <div>持有金额<b>{{ money(current.holding.amount) }}</b></div>
         <div>持有份额<b>{{ current.holding.shares.toFixed(2) }}</b></div>
         <div v-if="current.holding.uncertainShares">原份额费率<b>0～0.5%</b></div>
@@ -342,8 +380,8 @@ function chooseMode(key: typeof modes[number]['key']) {
           <label>确认日<input type="date" v-model="draft.confirmDay" :min="pending.day" :max="beijingDay()"/></label>
         </div>
         <p class="hint">{{ pending.side === 'buy' ? '确认时优先扣现金池，不足部分视作外部投入。' : '按实际份额扣减，赎回款不自动转入现金池。' }}</p>
-        <button type="button" class="primary" @click="confirmOrder">确认入账</button>
-        <button type="button" class="secondary" @click="cancelPending">撤销本机记录</button>
+        <button type="button" class="primary" :disabled="blocked" @click="confirmOrder">确认入账</button>
+        <button type="button" class="secondary" :disabled="blocked" @click="cancelPending">撤销待确认记录</button>
       </div>
       <template v-else>
         <div class="switch" role="group" aria-label="编辑方式">
@@ -355,7 +393,7 @@ function chooseMode(key: typeof modes[number]['key']) {
             <input v-model="draft.quickAmount[side]" type="number" step="0.01" min="0" inputmode="decimal" placeholder="0.00"/>
           </label>
           <p class="hint">在支付宝提交后登记。确认前不改份额或成本，同一只基金暂停新建议。</p>
-          <button class="primary" type="button" :class="{ redeem: side === 'sell' }" @click="recordPending">已提交，记为待确认</button>
+          <button class="primary" type="button" :class="{ redeem: side === 'sell' }" :disabled="blocked" @click="recordPending">已提交，记为待确认</button>
         </div>
 
         <div v-else :key="'calibrate-' + fund.code" class="operation">
@@ -383,37 +421,44 @@ function chooseMode(key: typeof modes[number]['key']) {
             <label v-if="openingPeriod">原份额确认日<input v-model="draft.openingDay" type="date" :max="beijingDay()"/></label>
           </div>
           <p class="hint">仅校准这一只。市值按实际份额和最新净值计算，成本按填写金额与收益计算。</p>
-          <button class="primary" type="button" @click="submitCalibration">保存本机校准</button>
+          <button class="primary" type="button" :disabled="blocked" @click="submitCalibration">保存校准到 GitHub</button>
           <details class="reset"><summary>清零持仓</summary>
-            <button class="danger" type="button" @click="clearPosition">清零{{ current.name }}</button>
+            <button class="danger" type="button" :disabled="blocked" @click="clearPosition">清零{{ current.name }}</button>
           </details>
         </div>
       </template>
       <p v-if="pendingTotal" class="hint">待确认定投共 {{ money(pendingTotal) }}，已预留预算。</p>
-      <p class="notice">仅在此浏览器记账，不会下单或上传。换设备前请导出备份。</p>
+      <p class="notice">保存会更新公开 GitHub 持仓，不会在支付宝下单。<span v-if="checkedAt && !readError">上次核对 {{ checkedAt }}</span></p>
     </article>
 
-    <dialog ref="settings" aria-labelledby="sync-title">
+    <dialog ref="settings" aria-labelledby="sync-title" @close="tokenInput = ''">
       <div class="dialog-top">
-        <h2 id="sync-title">本机持仓备份</h2>
+        <h2 id="sync-title">GitHub 编辑授权</h2>
         <button class="icon" type="button" aria-label="关闭设置" @click="settings?.close()"><X :size="18"/></button>
       </div>
-      <p>数据仅存此浏览器，清除网站数据会丢失记录。备份含个人金额和交易信息，请妥善保存。</p>
-      <input ref="picker" hidden type="file" accept=".json,application/json" @change="importBackup"/>
+      <p>查看持仓无需授权。保存时使用细粒度令牌，仅选择 Caiyingao/fund-quant，并将 Contents 设为 Read and write。</p>
+      <p><a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">在 GitHub 创建令牌 ↗</a></p>
+      <label><span>本次标签页会话内使用</span>
+        <input v-model="tokenInput" type="password" autocomplete="off" autocapitalize="off" :spellcheck="false"
+          :placeholder="authorized ? '已设置，可在此更换' : '粘贴细粒度令牌'" @keydown.enter.prevent="configureToken"/>
+      </label>
       <div class="auth-actions">
-        <button class="primary" type="button" :disabled="importing" @click="picker?.click()">
-          <Upload :size="16"/>{{ importing ? '读取中…' : '导入 JSON' }}
+        <button class="primary" type="button" :disabled="!tokenInput.trim()" @click="configureToken">
+          <KeyRound :size="16"/>{{ authorized ? '更换令牌' : '启用编辑' }}
         </button>
-        <button class="secondary" type="button" :disabled="!portfolio" @click="downloadBackup"><Download :size="16"/>导出备份</button>
+        <button v-if="authorized" class="secondary" type="button" @click="authorize(''); tokenInput = ''">清除令牌</button>
       </div>
-      <p v-if="importing" role="status">正在读取本机备份，请留意系统的文件访问提示。</p>
-      <p v-else-if="storageError" role="alert">{{ storageError }}</p>
+      <p v-if="saveError" role="alert">{{ saveError }}</p>
+      <p>令牌只发给 GitHub API，不写入仓库。请在可信设备上使用，离开时可手动清除。</p>
+      <div class="tools">
+        <button type="button" @click="downloadBackup"><Download :size="16"/>导出持仓备份</button>
+      </div>
     </dialog>
   </section>
 </template>
 
 <style scoped>
-.base-notice { margin-top: 12px; font-size: 12px; color: #d3e9dd; }
+.editor-page dialog p { margin: 12px 0; line-height: 1.6; }
 .fields + .fields { margin-top: 12px; }
 .operation label { font-size: 13px; color: #3a5149; font-weight: 550; }
 .operation label > input { margin-top: 5px; }

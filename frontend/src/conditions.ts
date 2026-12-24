@@ -417,7 +417,6 @@ export interface DecisionRow {
   fullStreak: number
   holding: HoldingData
   holdingLabel: string
-  publicOnly: boolean
   state: HoldingState
   isLossMode: boolean
   /** Unified 4-class verdict for 1-second decision reading */
@@ -602,8 +601,8 @@ export function buildAllDecisions(
       tone = 'pause'
       dcaTier = null
       sourceTag = isLiveDecision ? sourceTag : marketState.status
-      action = !registered ? '未导入持仓' : pending ? '交易待确认' : '仅供复盘'
-      reason = !registered ? '可在持仓编辑中导入本地备份，或按支付宝记录校准。'
+      action = !registered ? '持仓未同步' : pending ? '交易待确认' : '仅供复盘'
+      reason = !registered ? '请下拉刷新 GitHub 持仓。'
         : pending ? '已有一笔' + (pending.side === 'buy' ? '定投' : '减仓') + '待确认，请核对实际成交份额。'
         : marketState.status === '读取失败' ? '报告读取失败，请刷新页面。'
         : fund.forDay !== marketState.day ? '暂无当日对应的净值和行情。'
@@ -612,7 +611,7 @@ export function buildAllDecisions(
     }
 
     const isLossMode = state === 'LOSS'
-    const holdingLabel = !registered ? '公开基准市值' : state === 'EMPTY'
+    const holdingLabel = !registered ? '等待同步' : state === 'EMPTY'
       ? '空仓'
       : state === 'ARMED'
         ? `ARMED 利润保护已武装 · 峰值利润 ¥${holding.peakProfit.toFixed(0)}`
@@ -633,7 +632,6 @@ export function buildAllDecisions(
       fullStreak,
       holding,
       holdingLabel,
-      publicOnly: !registered,
       state,
       isLossMode,
       verdict: 'hold' as Verdict,
@@ -723,7 +721,7 @@ export function buildAllDecisions(
       r.verdict = 'pending'
       r.verdictLabel = '待定'
       r.plainHint = r.action === '交易待确认' ? '请先确认上一笔交易'
-        : r.action === '未导入持仓' ? '公开基准按固定份额计算，导入本机持仓后可查看个人建议。'
+        : r.action === '持仓未同步' ? '请刷新持仓后再查看个人建议。'
         : r.action === '临界核对' ? '估算误差会改变结论，暂不操作'
         : '未取得有效估算，暂停操作'
     } else if (r.tone === 'buy' || r.tone === 'add') {

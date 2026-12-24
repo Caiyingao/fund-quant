@@ -1,3 +1,4 @@
+import { parsePortfolio, type HoldingsFile } from './portfolio'
 import { computed, onMounted, onUnmounted, shallowRef } from 'vue'
 
 export type Mode = 'step' | 'hold' | 'cross'
@@ -98,8 +99,6 @@ export interface Fund {
   code: string
   name: string
   latest: string
-  referenceDate: string
-  referenceValue: number
   forDay: string
   nextConfirmDay?: string
   after15ConfirmDay?: string
@@ -155,7 +154,8 @@ export interface Report {
   start: string
   generated: string
   engine: string
-  scope: 'market-only'
+  scope: 'portfolio'
+  portfolio: HoldingsFile
   funds: Fund[]
   pulse?: Pulse
 }
@@ -195,8 +195,8 @@ export function useReport() {
       })
       if (!res.ok) throw new Error(String(res.status))
       const content: Report = await res.json()
-      if (content.scope !== 'market-only' || content.funds?.length !== 5 || content.funds.some(f =>
-        !Number.isFinite(f.referenceValue) || f.referenceValue <= 0 || !f.referenceDate || f.referenceDate > f.latest)) throw new Error('报告缺少基金')
+      if (content.scope !== 'portfolio' || content.funds?.length !== 5) throw new Error('报告缺少基金')
+      content.portfolio = parsePortfolio(content.portfolio)
       const pulse = content.pulse
       if (pulse && (pulse.base !== content.generated || pulse.funds.length !== 5 ||
         pulse.funds.some((f, i) => f.code !== content.funds[i]?.code || !Array.isArray(f.history)))) {
