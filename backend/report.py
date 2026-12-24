@@ -93,14 +93,18 @@ def rolling_adj_ma_map(full_rows, window):
     return result
 
 
-def compute_volatility(full_rows):
+def compute_volatility(full_rows, past_vols=None):
     """Rolling 60d annualized volatility, 20d daily sigma, and regime label."""
     navs = np.array([r[2] for r in full_rows], dtype=float)
     if len(navs) < 65:
         return dict(annVol60=None, sigma20=None, regime="数据不足")
     rets = navs[1:] / navs[:-1] - 1.0
     sigma20 = float(np.std(rets[-20:], ddof=1) * 100)
-    vols = [float(np.std(rets[i - 60:i], ddof=1) * math.sqrt(252) * 100) for i in range(60, len(rets) + 1)]
+    if past_vols is None:
+        past_vols = []
+    for i in range(60 + len(past_vols), len(rets) + 1):
+        past_vols.append(float(np.std(rets[i - 60:i], ddof=1) * math.sqrt(252) * 100))
+    vols = past_vols
     cur = vols[-1]
     med = float(np.median(vols))
     std = float(np.std(vols)) if len(vols) >= 20 else 0.0

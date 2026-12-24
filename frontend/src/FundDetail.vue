@@ -15,6 +15,7 @@ import {
 import { colors, price, pct, money, signedMoney } from './report'
 import type { DecisionRow, Market } from './conditions'
 import FundChart from './FundChart.vue'
+import RiskPanel from './RiskPanel.vue'
 
 const props = defineProps<{
   row: DecisionRow
@@ -218,6 +219,9 @@ const chartKeys = computed(() => {
           <AlertTriangle :size="14" />{{ snapshot.driftNote }}
         </p>
       </section>
+
+      <RiskPanel v-if="snapshot?.risk && snapshot.risk.day === fund.latest"
+        :key="fund.code" :risk="snapshot.risk" :live="snapshot.live" />
 
       <!-- Real Holding Strip -->
       <section class="holding-box">

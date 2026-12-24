@@ -115,7 +115,38 @@ export interface Fund {
   volatility?: VolatilityInfo
 }
 
+interface Trend {
+  symbol: string
+  below: boolean
+  move20: number
+}
+
+export interface RiskLayers {
+  day: string
+  broad: (Trend | null)[]
+  sector: Trend | null
+  correlation: number | null
+  quarter: string | null
+  proxy: string | null
+  breadth: number | null
+  coverage: number
+  total: number
+  weak: number
+  flags: (boolean | null)[]
+  block: boolean | null
+  overlap: { code: string; weight: number }[]
+  stocks: (Trend & {
+    name: string
+    weight: number
+    change: number
+    contribution: number
+    volumeRatio: number | null
+    live?: { at: string; move: number }
+  })[]
+}
+
 export interface Snapshot {
+  risk?: RiskLayers
   code: string
   name: string
   latest: string

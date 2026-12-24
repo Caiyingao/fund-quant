@@ -12,6 +12,7 @@ import numpy as np
 import requests
 from xalpha.cons import opendate
 
+from risk import PROXIES, risk_layers
 from report import FUNDS, ROOT, TZ, parse_iso_date
 
 PUBLIC = ROOT / "frontend/public"
@@ -56,20 +57,27 @@ def estimate_disclosure_date(period_end_str):
 
 def fetch_top10_quarters(fund_code):
     """Fetch recent disclosed quarters across current & prior year to avoid look-ahead bias at year start."""
-    if fund_code in FACTORS:
-        return []
+    fund_code = PROXIES.get(fund_code, fund_code)
     now_year = datetime.now(TZ).year
     seen = {}
     for yr in (now_year, now_year - 1):
         url = f"https://fundf10.eastmoney.com/FundArchivesDatas.aspx?type=jjcc&code={fund_code}&topline=10&year={yr}"
         try:
-            r = requests.get(url, headers=EM_HEADERS, timeout=10)
-            r.raise_for_status()
+            for attempt in range(2):
+                try:
+                    r = requests.get(url, headers=EM_HEADERS, timeout=10)
+                    r.raise_for_status()
+                    break
+                except requests.RequestException:
+                    if attempt:
+                        raise
+                    time.sleep(1)
             blocks = re.findall(r"截止至[：:]\s*<font[^>]*>(\d{4}-\d{2}-\d{2})</font>.*?<tbody[^>]*>(.*?)</tbody>", r.text, re.S | re.I)
             for end_day, tbody in blocks:
-                if end_day in seen:
+                if end_day in seen or end_day[5:] not in ("03-31", "06-30", "09-30", "12-31"):
                     continue
                 holdings = []
+                names = {}
                 for row in re.findall(r"<tr[^>]*>(.*?)</tr>", tbody, re.S | re.I):
                     tds = [re.sub(r"<[^>]+>", "", td).strip() for td in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S | re.I)]
                     stk = next((x for x in tds if re.fullmatch(r"\d{5,6}", x)), None)
@@ -77,15 +85,17 @@ def fetch_top10_quarters(fund_code):
                     if stk and pct_str:
                         try:
                             w = float(pct_str.rstrip("%"))
-                            if w > 0:
-                                holdings.append((to_tencent_symbol(stk), w))
+                            if 0 < w <= 100:
+                                symbol = to_tencent_symbol(stk)
+                                holdings.append((symbol, w))
+                                names[symbol] = tds[tds.index(stk) + 1] if tds[-1] != stk else symbol
                         except ValueError:
                             continue
                 if holdings:
                     seen[end_day] = dict(
                         periodEnd=end_day,
                         disclosedAfter=estimate_disclosure_date(end_day),
-                        holdings=holdings[:10],
+                        holdings=holdings[:10], names=names,
                     )
         except requests.RequestException as err:
             print(fund_code, f"{yr}季报重仓拉取失败", type(err).__name__)
@@ -93,47 +103,50 @@ def fetch_top10_quarters(fund_code):
     return quarters[:4]
 
 
-def _parse_qq_bars(symbol, payload):
+def _parse_qq_bars(symbol, payload, volumes):
     data = payload.get("data", {}).get(symbol, {})
     bars = data.get("qfqday") or data.get("day") or []
     prices = {row[0]: float(row[2]) for row in bars if len(row) >= 3 and float(row[2]) > 0}
     if not prices or any(not math.isfinite(v) or v <= 0 for v in prices.values()):
         raise ValueError("腾讯日线无效")
+    if volumes is not None:
+        volumes[symbol] = {row[0]: float(row[5]) for row in bars if len(row) > 5 and
+                           re.fullmatch(r"[0-9]+(?:[.][0-9]+)?", str(row[5]))}
     return prices
 
 
-def _history_qq_proxy(symbol, client):
+def _history_qq_proxy(symbol, client, limit, volumes):
     r = client.get(
         "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get",
-        params={"param": f"{symbol},day,,,160,qfq"},
+        params={"param": f"{symbol},day,,,{limit},qfq"},
         headers=HEADERS,
         timeout=10,
     )
     r.raise_for_status()
-    return _parse_qq_bars(symbol, r.json())
+    return _parse_qq_bars(symbol, r.json(), volumes)
 
 
-def _history_tencent(symbol, client):
+def _history_tencent(symbol, client, limit, volumes):
     r = client.get(
         "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get",
-        params={"param": f"{symbol},day,,,160,qfq"},
+        params={"param": f"{symbol},day,,,{limit},qfq"},
         headers=HEADERS,
         timeout=10,
     )
     r.raise_for_status()
-    return _parse_qq_bars(symbol, r.json())
+    return _parse_qq_bars(symbol, r.json(), volumes)
 
 
-def _history_eastmoney(symbol, client):
+def _history_eastmoney(symbol, client, limit, volumes):
     r = client.get(
         "https://push2his.eastmoney.com/api/qt/stock/kline/get",
         params={
             "secid": to_eastmoney_secid(symbol),
             "fields1": "f1,f2,f3",
-            "fields2": "f51,f53",
+            "fields2": "f51,f53,f56",
             "klt": 101,
             "fqt": 1,
-            "lmt": 160,
+            "lmt": limit,
             "end": "20500101",
         },
         headers={**HEADERS, "Referer": "https://quote.eastmoney.com/"},
@@ -142,23 +155,28 @@ def _history_eastmoney(symbol, client):
     r.raise_for_status()
     klines = (r.json().get("data") or {}).get("klines") or []
     prices = {}
+    volume = {}
     for line in klines:
         parts = line.split(",")
         if len(parts) >= 2:
             v = float(parts[1])
             if math.isfinite(v) and v > 0:
                 prices[parts[0]] = v
+                if len(parts) > 2 and parts[2].isdigit():
+                    volume[parts[0]] = float(parts[2])
     if not prices:
         raise ValueError("东财日线为空")
+    if volumes is not None:
+        volumes[symbol] = volume
     return prices
 
 
-def history(symbol, session=None):
+def history(symbol, session=None, limit=160, volumes=None):
     client = session or requests
     last_err = None
     for fetcher in (_history_qq_proxy, _history_tencent, _history_eastmoney):
         try:
-            return fetcher(symbol, client)
+            return fetcher(symbol, client, limit, volumes)
         except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as err:
             last_err = err
     print(symbol, "三源日线不可用", type(last_err).__name__)
@@ -458,18 +476,16 @@ def publish():
         {sym for qs in quarters_map.values() for q in qs for sym, _ in q["holdings"]} - set(BASKET)
     )
     all_symbols = list(BASKET) + stock_symbols
-    prices = {}
-    with requests.Session() as http:
-        for sym in all_symbols:
-            prices[sym] = history(sym, http)
-            time.sleep(0.05)
+    volumes = {}
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        prices = dict(zip(all_symbols, pool.map(lambda sym: history(sym, volumes=volumes), all_symbols)))
 
     models = {}
     for f in funds:
         code = f["code"]
         rev_prev = review(f, ledger.get(code, {}))
         tail_errs = [e["error"] for e in rev_prev["history"]]
-        models[code] = fit(f, prices, quarters_map[code], tail_errs)
+        models[code] = fit(f, prices, [] if code in FACTORS else quarters_map[code], tail_errs)
 
     now = datetime.now(TZ)
     if os.getenv("SCHEDULE") == "20 6 * * 1-5" and now.date().isoformat() in opendate:
@@ -484,6 +500,13 @@ def publish():
     for f in funds:
         code = f["code"]
         item, move = assess(f, models[code], prices, ticks, now, session)
+        risk = risk_layers(code, f["series"], quarters_map, prices, volumes)
+        if item.get("estMove") is not None:
+            for stock in risk["stocks"]:
+                tick = ticks.get(stock["symbol"])
+                if tick and 0 <= (now - tick[0]).total_seconds() <= 180:
+                    stock["live"] = dict(at=tick[0].isoformat(timespec="seconds"), move=round(tick[1], 2))
+        item["risk"] = risk
         records = ledger.setdefault(code, {})
         if session == "尾盘" and move is not None:
             records.setdefault(day, move)

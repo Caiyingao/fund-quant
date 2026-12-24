@@ -507,11 +507,12 @@ export function buildAllDecisions(
   marketState: Market,
   portfolio: HoldingsFile | null,
 ): DecisionRow[] {
-  const pendingBuys = Object.values(portfolio?.funds ?? {}).reduce((sum, e) =>
-    sum + (e.pending?.side === 'buy' ? e.pending.amount : 0), 0)
-  const cashPool = portfolio?.cashPool ?? 0
-  const poolDraws = portfolio?.poolDraws ?? []
-  const rows: DecisionRow[] = funds.map(fund => {
+  const rows = decisionInputs(funds, marketState, portfolio)
+  return allocateDecisions(rows, portfolio, marketState.day)
+}
+
+export function decisionInputs(funds: Fund[], marketState: Market, portfolio: HoldingsFile | null): DecisionRow[] {
+  return funds.map((fund): DecisionRow => {
     const [, nav, fast, slow] = last(fund)
     const ma20FiveAgo = fund.series.length >= 6 ? fund.series[fund.series.length - 6][2] : fund.series[0][2]
     let ma20Streak = 0
@@ -666,14 +667,20 @@ export function buildAllDecisions(
       snapshot,
     }
   })
+}
 
+export function allocateDecisions(rows: DecisionRow[], portfolio: HoldingsFile | null, day: string) {
+  const pendingBuys = Object.values(portfolio?.funds ?? {}).reduce((sum, e) =>
+    sum + (e.pending?.side === 'buy' ? e.pending.amount : 0), 0)
+  const cashPool = portfolio?.cashPool ?? 0
+  const poolDraws = portfolio?.poolDraws ?? []
   // Cross-fund cash pool allocation: 30% daily cap, 50% 20-trading-day rolling cap (P1-5), post-buy 30% concentration cap (P2)
   let totalCost = rows.reduce((s, r) => s + r.holding.cost, 0)
-  const sampleSeries = funds[0]?.series ?? []
-  const windowLength = sampleSeries.at(-1)?.[0] === marketState.day ? 20 : 19
+  const sampleSeries = rows[0]?.fund.series ?? []
+  const windowLength = sampleSeries.at(-1)?.[0] === day ? 20 : 19
   const winStartDay = sampleSeries.at(-windowLength)?.[0] ?? TRACKING_START
   const used20d = poolDraws.reduce((s, d) => (d.day >= winStartDay ? s + (Number(d.amount) || 0) : s), 0)
-  const usedToday = poolDraws.reduce((s, d) => d.day === marketState.day ? s + d.amount : s, 0)
+  const usedToday = poolDraws.reduce((s, d) => d.day === day ? s + d.amount : s, 0)
   const startPool = cashPool + used20d
   const rem20dAmt = Math.max(0, 0.50 * startPool - used20d)
   let dailyRemAmt = Math.max(0, Math.min(0.30 * (cashPool + usedToday) - usedToday, rem20dAmt) - pendingBuys)
