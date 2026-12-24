@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, useTemplateRef } from 'vue'
-import { BookOpen, RefreshCw, SlidersHorizontal, LayoutDashboard, X } from '@lucide/vue'
+import { ArrowDown, BookOpen, RefreshCw, SlidersHorizontal, LayoutDashboard, X } from '@lucide/vue'
 import { useReport } from './report'
 import { usePortfolio } from './portfolio'
 import { buildAllDecisions, market } from './conditions'
@@ -35,10 +35,68 @@ function onHashChange() {
   page.value = window.location.hash === '#holdings' ? 'holdings' : 'dashboard'
 }
 
+const pullThreshold = 76
+const pullDistance = ref(0)
+const refreshMessage = ref('')
+let touchOrigin: Touch | undefined
+let hideMessage: number | undefined
+
+function cancelPull() {
+  touchOrigin = undefined
+  pullDistance.value = 0
+  window.removeEventListener('touchmove', movePull)
+}
+
+function startPull(event: TouchEvent) {
+  cancelPull()
+  if (loading.value || window.scrollY > 0 || event.touches.length !== 1) return
+  if (event.target instanceof Element && event.target.closest('input, textarea, select, dialog, canvas, [contenteditable]')) return
+  touchOrigin = event.touches[0]
+  window.addEventListener('touchmove', movePull, { passive: false })
+}
+
+function movePull(event: TouchEvent) {
+  if (!touchOrigin || loading.value || event.touches.length !== 1 || window.scrollY > 0) return cancelPull()
+  const touch = event.touches[0]
+  const distance = touch.clientY - touchOrigin.clientY
+  if (distance <= 0 || Math.abs(touch.clientX - touchOrigin.clientX) > distance) return cancelPull()
+  if (event.cancelable) event.preventDefault()
+  if (distance < 8 && !pullDistance.value) return
+  refreshMessage.value = ''
+  pullDistance.value = Math.min(distance, 120)
+}
+
+function endPull() {
+  const ready = pullDistance.value >= pullThreshold
+  cancelPull()
+  if (ready) refreshReport()
+}
+
+async function refreshReport() {
+  if (loading.value) return
+  clearTimeout(hideMessage)
+  const previous = data.value?.pulse?.generated ?? data.value?.generated
+  refreshMessage.value = '正在刷新…'
+  await refresh()
+  const latest = data.value?.pulse?.generated ?? data.value?.generated
+  refreshMessage.value = error.value ? '刷新失败，请重试' : latest === previous ? '暂无新报告' : '报告已更新'
+  hideMessage = window.setTimeout(() => { refreshMessage.value = '' }, 1600)
+}
+
 onMounted(() => {
   window.addEventListener('hashchange', onHashChange)
+  window.addEventListener('touchstart', startPull, { passive: true })
+  window.addEventListener('touchend', endPull)
+  window.addEventListener('touchcancel', cancelPull)
 })
-onUnmounted(() => window.removeEventListener('hashchange', onHashChange))
+onUnmounted(() => {
+  cancelPull()
+  clearTimeout(hideMessage)
+  window.removeEventListener('hashchange', onHashChange)
+  window.removeEventListener('touchstart', startPull)
+  window.removeEventListener('touchend', endPull)
+  window.removeEventListener('touchcancel', cancelPull)
+})
 
 function choose(code: string) {
   select(code)
@@ -76,12 +134,26 @@ function choose(code: string) {
         <button class="manual" title="规则说明" aria-label="规则说明" @click="guide?.showModal()">
           <BookOpen :size="16" /><span class="manual-text">规则说明</span>
         </button>
-        <button class="icon" title="刷新" aria-label="刷新报告" :disabled="loading" @click="refresh">
+        <button class="icon" title="刷新" aria-label="刷新报告" :disabled="loading" @click="refreshReport">
           <RefreshCw :size="16" :class="{ spin: loading }" />
         </button>
       </div>
     </div>
   </header>
+
+  <div role="status" aria-live="polite">
+    <div v-if="pullDistance || refreshMessage" class="pull-notice"
+      :style="{ top: (pullDistance ? Math.min(66, pullDistance * 0.8) : 60) + 'px' }">
+      <template v-if="pullDistance">
+        <ArrowDown :size="16" :class="{ ready: pullDistance >= pullThreshold }" />
+        {{ pullDistance >= pullThreshold ? '松开刷新' : '下拉刷新' }}
+      </template>
+      <template v-else>
+        <RefreshCw v-if="loading" :size="16" class="spin" />
+        {{ refreshMessage }}
+      </template>
+    </div>
+  </div>
 
   <main class="wrap">
     <p v-if="error" role="alert" class="alert">刷新失败，暂停盘中信号。当前数据仅供复盘，请重新刷新。</p>
@@ -146,3 +218,25 @@ function choose(code: string) {
     <a href="./report.json" download="fundquant.json">下载本期完整数据 JSON ↓</a>
   </dialog>
 </template>
+
+<style scoped>
+:global(html) { overscroll-behavior-y: none; }
+.pull-notice {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 16px;
+  color: #fff;
+  background: #105448;
+  box-shadow: 0 4px 14px #123b3026;
+  border-radius: 24px;
+  font-size: 13px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.pull-notice .ready { transform: rotate(180deg); }
+</style>
