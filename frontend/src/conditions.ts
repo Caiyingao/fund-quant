@@ -746,10 +746,11 @@ export function decisionInputs(funds: Fund[], marketState: Market, portfolio: Ho
   })
 }
 
-export function allocateDecisions(rows: DecisionRow[], portfolio: HoldingsFile | null, day: string, studyScale?: Record<string, number>) {
+// The planner uses isolated allocations and never changes the account or executable verdicts.
+function distributeBuys(rows: DecisionRow[], portfolio: HoldingsFile | null, day: string,
+  studyScale?: Record<string, number>, plan?: { limit: number; preview: boolean }) {
   const pendingBuys = Object.values(portfolio?.funds ?? {}).reduce((sum, e) =>
     sum + (e.pending?.side === 'buy' ? e.pending.amount : 0), 0)
-  const cashPool = portfolio?.cashPool ?? 0
   const poolDraws = portfolio?.poolDraws ?? []
   // Cross-fund cash pool allocation: 30% daily cap, 50% 20-trading-day rolling cap (P1-5), post-buy 30% concentration cap (P2)
   let totalCost = rows.reduce((s, r) => s + r.holding.cost, 0)
@@ -758,10 +759,16 @@ export function allocateDecisions(rows: DecisionRow[], portfolio: HoldingsFile |
   const winStartDay = sampleSeries.at(-windowLength)?.[0] ?? TRACKING_START
   const used20d = poolDraws.reduce((s, d) => (d.day >= winStartDay ? s + (Number(d.amount) || 0) : s), 0)
   const usedToday = poolDraws.reduce((s, d) => d.day === day ? s + d.amount : s, 0)
+  const recorded = portfolio?.cashPool ?? 0
+  // Today's limit includes, rather than adds to, cash already in the pool.
+  const cashPool = Math.max(recorded, (plan?.limit ?? 0) - usedToday)
   const startPool = cashPool + used20d
   const rem20dAmt = Math.max(0, 0.50 * startPool - used20d)
   let dailyRemAmt = Math.max(0, Math.min(0.30 * (cashPool + usedToday) - usedToday, rem20dAmt) - pendingBuys)
 
+  const committed = Math.round((usedToday + pendingBuys) * 100) / 100
+  if (plan) dailyRemAmt = Math.max(0, Math.min(dailyRemAmt, plan.limit - committed))
+  const ceiling = Math.floor(dailyRemAmt * 100) / 100
   const candidates: DecisionRow[] = []
   for (const r of rows) {
     const share = totalCost > 0 ? r.holding.cost / totalCost : 0
@@ -769,7 +776,7 @@ export function allocateDecisions(rows: DecisionRow[], portfolio: HoldingsFile |
     r.allocation.cappedByConcentration = share >= 0.30 && r.dcaTier !== null
     r.allocation.used20dAmount = Math.round(used20d * 100) / 100
     r.allocation.rem20dAmount = Math.round(rem20dAmt * 100) / 100
-    if (r.dcaTier && r.isLiveDecision && r.tone !== 'pause' && share < 0.30 && cashPool > 0) candidates.push(r)
+    if (r.dcaTier && (r.isLiveDecision || plan?.preview) && r.tone !== 'pause' && share < 0.30 && cashPool > 0) candidates.push(r)
   }
   candidates.sort((a, b) => {
     const tA = a.dcaTier === 'strong' ? 1 : 0
@@ -799,6 +806,57 @@ export function allocateDecisions(rows: DecisionRow[], portfolio: HoldingsFile |
     r.allocation.suggestedPct = Math.round(actualPct * 10) / 10
     r.allocation.suggestedAmount = Math.round(candAmt * 100) / 100
   })
+
+  return { committed, ceiling, cashPool }
+}
+
+export function parseBudget(text: string) {
+  const input = text.trim()
+  if (!/^\d+(?:\.\d{1,2})?$/.test(input)) return null
+  const cents = Math.round(Number(input) * 100)
+  return Number.isSafeInteger(cents) && cents > 0 ? cents / 100 : null
+}
+
+export function planBuys(rows: DecisionRow[], portfolio: HoldingsFile, marketState: Market, limit: number) {
+  const { status, day, bookStatus } = marketState
+  const preview = ['盘前', '午休', '已收盘', '休市'].includes(status)
+  const blocked = status === '读取失败' ? '报告读取失败' :
+    bookStatus && !(preview && bookStatus === '持仓未核实') ? bookStatus :
+    !preview && !marketState.hasActive ? '等待本时段有效行情' : ''
+  const projected = rows.map(r => {
+    const entry = portfolio.funds[r.fund.code]
+    const advice = preview ? r.confirmedAdvice : r
+    let skip = blocked
+    if (!entry) skip = '缺少持仓记录'
+    else if (entry.pending) skip = '先确认上一笔交易'
+    else if (preview && r.fund.forDay < day) skip = '等待最近正式净值'
+    else if (!preview && (!r.isLiveDecision || r.verdict === 'pending')) skip = r.plainHint || '等待有效行情'
+    else if (r.holding.shares <= 0) skip = '当前空仓，不参与加仓'
+    else if (advice.tone === 'sell' || advice.tone === 'reduce') skip = '触发减仓观察，暂不加仓'
+    else if (!advice.dcaTier) skip = (preview ? r.guide?.hint ?? advice.reason : r.plainHint) || '未达到加仓条件'
+    return { ...r, skip, dcaTier: skip ? null : advice.dcaTier, tone: advice.tone,
+      allocation: { ...r.allocation, suggestedAmount: 0, suggestedPct: 0, priority: null as number | null } }
+  })
+  const { committed, ceiling, cashPool } = distributeBuys(projected, portfolio, day, undefined, { limit, preview })
+  const total = Math.round(projected.reduce((sum, r) => sum + r.allocation.suggestedAmount, 0) * 100) / 100
+  const remaining = Math.max(0, Math.round((limit - committed - total) * 100) / 100)
+  const items = projected.sort((a, b) => (a.allocation.priority ?? 99) - (b.allocation.priority ?? 99))
+    .map(r => {
+      const amount = r.allocation.suggestedAmount
+      const reason = r.skip || (r.allocation.cappedByConcentration ? '加仓后单只成本占比将超过 30%' :
+        !amount ? ceiling < 10 ? '扣除已用和待确认额度后不足 10 元' : '分配额度不足 10 元或已用完' :
+        (r.dcaTier === 'strong' ? '趋势转强' : '初步企稳') +
+        (r.fund.volatility?.regime === '高波动' ? ' · 高波动减半' : '') +
+        ' · 近 20 日 ' + pct(r.allocation.mom20Pct, 1))
+      return { name: r.name, code: r.fund.code, amount, reason }
+    })
+  const expires = projected.filter(r => !preview && r.allocation.suggestedAmount > 0)
+    .map(r => r.snapshot?.expires).filter((s): s is string => !!s).sort()[0]
+  return { items, total, committed, remaining, ceiling, cashPool, preview, blocked, expires }
+}
+
+export function allocateDecisions(rows: DecisionRow[], portfolio: HoldingsFile | null, day: string, studyScale?: Record<string, number>) {
+  const { cashPool } = distributeBuys(rows, portfolio, day, studyScale)
 
   // Finalize unified 4-class verdict (加仓 / 不动 / 减仓 / 待定) and plain 1-line hints
   for (const r of rows) {

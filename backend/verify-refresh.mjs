@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
 import { market, buildAllDecisions } from './engine.mjs'
 import { rememberEstimates } from './audit.mjs'
+const { planBuys, parseBudget } = await import('../frontend/src/conditions.ts')
 const { reportInterval } = await import('../frontend/src/report.ts')
 import { usePortfolio, retryTime } from '../frontend/src/portfolio.ts'
 
@@ -38,6 +39,70 @@ for (const t of ['11:25', '12:00', '13:01', '14:50', '15:00']) {
   assert(rows.every(r => r.guide?.hint))
   assert(rows.every(r => r.changeLabel.includes('上次估算 11:15')))
 }
+// A budget is hypothetical and must not mutate the book or the dashboard's existing verdicts.
+for (const bad of ['', '0', '-2', '1e3', '2.341', 'Infinity', 'NaN', '2..0', '99999999999999999999']) {
+  assert.equal(parseBudget(bad), null)
+}
+assert.equal(parseBudget(' 1288.09 '), 1288.09)
+const book = structuredClone(portfolio)
+book.cashPool = 0
+book.poolDraws = []
+const live = market(pulse, at('11:16'), false)
+const candidates = structuredClone(decide('11:16'))
+candidates.forEach((r, i) => {
+  delete book.funds[r.fund.code].pending
+  r.holding.cost = 10000
+  r.holding.shares = 1000
+  r.fund.volatility = { regime: '正常波动' }
+  r.allocation.mom20Pct = 10 - i
+  // A valid signal with no recorded cash has a hold verdict but retains its tier.
+  r.tone = 'hold'
+  r.verdict = 'hold'
+  r.dcaTier = i === 1 ? 'strong' : 'stable'
+  r.confirmedAdvice = { tone: 'add', dcaTier: r.dcaTier }
+})
+const before = JSON.stringify([candidates, book])
+const scenario = (limit = 1000) => planBuys(candidates, book, live, limit)
+const split = scenario()
+assert.deepEqual(split.items.map(x => x.amount), [200,100,0,0,0])
+assert.equal(split.items[0].code, funds[1].code)
+assert.equal(split.remaining, 700)
+assert.equal(split.total, 300)
+assert.equal(split.expires, stamp('11:25'))
+assert.equal(scenario(9.99).total, 0)
+assert.equal(JSON.stringify([candidates, book]), before)
+assert.equal(planBuys(candidates, book, market(pulse, at('11:26'), false), 1000).total, 0)
+assert.equal(planBuys(candidates, book, market(pulse, at('11:16'), false, '持仓读取受限'), 1000).total, 0)
+const preview = planBuys(candidates, book, market(pulse, at('15:10'), false, '持仓未核实'), 1000)
+assert(preview.preview && preview.total === 300 && !preview.expires)
+book.cashPool = 10000
+assert.equal(scenario(123.45).total, 123.45)
+assert.equal(scenario().cashPool, 10000)
+book.funds[funds[1].code].pending = { day, side: 'buy', amount: 150 }
+book.poolDraws = [{ day, amount: 250 }]
+const capped = scenario()
+assert.equal(capped.committed, 400)
+assert.equal(capped.total, 600)
+assert.equal(capped.remaining, 0)
+assert(!capped.items.find(x => x.code === funds[1].code).amount)
+assert.equal(scenario(200).total, 0)
+book.poolDraws = [{ day: funds[0].latest, amount: 10000 }]
+assert.equal(scenario().total, 0)
+book.poolDraws = []
+book.cashPool = 0
+delete book.funds[funds[1].code].pending
+candidates[1].fund.volatility.regime = '高波动'
+assert.equal(scenario().items[0].amount, 100)
+candidates[1].holding.cost = 20000
+assert(!scenario().items.find(x => x.code === funds[1].code).amount)
+candidates[0].verdict = 'pending'
+candidates[0].plainHint = '临界核对'
+candidates[2].tone = 'sell'
+candidates[3].holding.shares = 0
+candidates[4].isLiveDecision = false
+candidates[4].plainHint = '过期'
+assert.equal(scenario().total, 0)
+console.log('Verified trial-only budget, priority, volatility, caps, blocked signals and after-close preview')
 const saved = rememberEstimates(report, {})
 assert.equal(Object.keys(saved).length, 5)
 for (const r of decide('15:01')) {

@@ -4,6 +4,7 @@ import { ArrowDown, BookOpen, RefreshCw, SlidersHorizontal, LayoutDashboard, X }
 import { useReport } from './report'
 import { usePortfolio, VERIFY_MS } from './portfolio'
 import { buildAllDecisions, market } from './conditions'
+import BudgetPlanner from './BudgetPlanner.vue'
 import PulsePanel from './PulsePanel.vue'
 import FundList from './FundList.vue'
 import FundDetail from './FundDetail.vue'
@@ -223,6 +224,8 @@ function choose(code: string) {
           :cash-pool="holdings?.cashPool ?? 0"
           @edit="setPage('holdings')"
         />
+        <BudgetPlanner v-if="holdings" :key="overview.day" :market="overview"
+          :rows="rows" :portfolio="holdings" @select="choose" />
         <button class="study-link" @click="setPage('research')">
           <b>组合研究</b>
           <span v-if="observation">{{ observation.day.slice(5) }} · {{ observation.regime }}</span>
