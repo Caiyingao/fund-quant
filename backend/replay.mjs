@@ -1,26 +1,16 @@
 // Local close-based comparison. No browser, account, network calls or real orders.
 import { readFileSync } from 'node:fs'
-import { registerHooks } from 'node:module'
+import { decisionInputs, allocateDecisions, calibrateLots, lotFeeRate } from './engine.mjs'
+import { defensePath } from '../frontend/src/defense.ts'
 import assert from 'node:assert/strict'
 import { codes, compare, rebalance, statistics, targets } from './strategies.mjs'
 
 const paths = JSON.parse(readFileSync(0, 'utf8'))
-// Resolve Vite's extensionless local TS imports using Node 24, without a dev server.
-const src = new URL('../frontend/src/', import.meta.url).href
-const hook = registerHooks({
-  resolve(specifier, context, next) {
-    if (context.parentURL?.startsWith(src) && /^\.\/[a-z]+$/i.test(specifier)) specifier += '.ts'
-    return next(specifier, context)
-  },
-})
-const { decisionInputs, allocateDecisions } = await import(src + 'conditions.ts')
-const { calibrateLots, lotFeeRate } = await import(src + 'portfolio.ts')
-hook.deregister()
 assert.deepEqual(Object.keys(paths).sort(), [...codes].sort(), '只允许五只指定基金')
 const dates = paths[codes[0]].series.map(r => r[0])
 const nav = (code, i) => paths[code].series[i][1]
 const cents = n => Math.round(n * 100) / 100
-const first = 20, last = dates.length - 1
+const last = dates.length - 1, first = Math.max(20, last - 195)
 assert(last > first + 60)
 const fundsAt = dates.map((day, i) => codes.map(code => {
   const { series, history } = paths[code]
@@ -30,10 +20,13 @@ const fundsAt = dates.map((day, i) => codes.map(code => {
     longMA: { dev100: null, dev250: null }, triggers: { standMa20Pct: 0, cross2060Pct: null } }
 }))
 
-const model = fundsAt.map((funds, i) => targets(funds, codes.map(c => paths[c].history[i])))
+const phases = defensePath(codes.map(c => paths[c]))
+assert.equal(phases.length, dates.length)
+const model = fundsAt.map((funds, i) => targets(funds, codes.map(c => paths[c].history[i]), phases[i].stage))
 
-function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, reuse = false, interval = 5, invested = 8000 } = {}) {
-  const dynamic = ['trend', 'vol', 'crowd', 'mix'].includes(mode)
+function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, reuse = false, interval = 5, invested = 8000, offset = 0 } = {}) {
+  const dynamic = ['trend', 'vol', 'crowd', 'mix', 'monthly', 'defense'].includes(mode)
+  const cadence = mode === 'monthly' ? 20 : interval
   const curve = [], exposures = [], settlements = []
   const portfolio = { funds: {}, cashPool: 50000 - codes.length * invested, poolDraws: [] }
   const orders = []
@@ -61,7 +54,7 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
     drawdown = Math.min(drawdown, (value / peak - 1) * 100)
     if (i === end || mode === 'hold') continue
     if (dynamic) {
-      if ((i - start) % interval !== 0) continue
+      if (i - start < offset || (i - start - offset) % cadence !== 0) continue
       rebalance(rows, model[i], mode, value, portfolio.cashPool, i, portfolio.funds)
     } else {
       for (const row of rows) {
@@ -167,5 +160,5 @@ result.sensitivity = [0, 0.25].map(loss => {
   return { loss, wins, ties, worse, betterDrawdown, worseDrawdown }
 })
 result.comparison = compare(simulate, first, split, last, dates, nav)
-result.trades = Object.fromEntries(['trend', 'vol', 'crowd', 'mix'].map(mode => [mode, simulate(mode, first, last).orders]))
+result.trades = Object.fromEntries(['trend', 'vol', 'crowd', 'mix', 'monthly', 'defense'].map(mode => [mode, simulate(mode, first, last).orders]))
 console.log(JSON.stringify(result))

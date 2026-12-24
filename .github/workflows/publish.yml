@@ -45,10 +45,36 @@ jobs:
           path: ${{ runner.temp }}/fund-quant-tail.json
           key: fund-tail-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: fund-tail-v1-
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ${{ runner.temp }}/fund-quant-review.json
+            ${{ runner.temp }}/fund-quant-research.json
+          key: fund-review-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fund-review-v1-
       - name: Estimate with fresh quotes and reconcile previous snapshots
         env:
           SCHEDULE: ${{ github.event.schedule }}
         run: python backend/intraday.py
+      - name: Record first closing-session decisions and evaluate matured signals
+        run: node backend/audit.mjs --publish
+      - name: Restore study and refresh on new confirmed NAVs outside trading hours
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          study=frontend/src/research.json
+          cache="$RUNNER_TEMP/fund-quant-research.json"
+          if test -s "$cache" && jq -e --slurpfile baked "$study" '.full.end > $baked[0].full.end and (.full.results|length)==8 and (.timing|length)==8' "$cache" > /dev/null; then
+            cp "$cache" "$study"
+          fi
+          hour=$(TZ=Asia/Shanghai date +%H)
+          latest=$(jq -r '[.funds[].latest]|min' frontend/public/report.json)
+          if [[ "$latest" > "$(jq -r .full.end "$study")" && ( "$hour" < "09" || "$hour" > "18" ) && "$SCHEDULE" != '20 6 * * 1-5' ]]; then
+            if ! timeout 240s python backend/backtest.py "$RUNNER_TEMP/research-input.json" --summary > /dev/null; then
+              echo "::warning::Study incomplete, retaining last dated comparison"
+            fi
+          fi
+          cp "$study" "$cache"
       - name: Validate published holdings and prevent credential leaks
         run: |
           test -z "$(find frontend/public -type f ! -name report.json ! -name favicon.ico -print -quit)"

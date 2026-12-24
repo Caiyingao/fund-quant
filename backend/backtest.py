@@ -1,4 +1,4 @@
-"""Local only. Fetch public history once, then reuse the same snapshot for all variants."""
+"""Local and scheduled research. Fetch public history once, then reuse the same snapshot for all variants."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
@@ -15,7 +15,7 @@ from risk import risk_layers
 def collect():
     with ThreadPoolExecutor(max_workers=4) as pool:
         nav = dict(zip(FUNDS, pool.map(download, FUNDS)))
-        quarters = dict(zip(FUNDS, pool.map(fetch_top10_quarters, FUNDS)))
+        quarters = dict(zip(FUNDS, pool.map(lambda c: fetch_top10_quarters(c, depth=6), FUNDS)))
         symbols = sorted(set(BASKET).union(
             sym for qs in quarters.values() for q in qs for sym, _ in q["holdings"]))
         volumes = {}
@@ -70,7 +70,13 @@ if __name__ == "__main__":
         run = subprocess.run(["node", "backend/replay.mjs"], cwd=ROOT, check=True, text=True,
                              input=json.dumps(paths, allow_nan=False), stdout=subprocess.PIPE)
         if args.summary:
-            comparison = json.loads(run.stdout)["comparison"]
+            result = json.loads(run.stdout)
+            if min(result["coverage"].values()) < 0.8 * result["observations"]:
+                raise ValueError("三层信号覆盖不足 80%，保留上期结果")
+            comparison = result["comparison"]
+            previous = json.loads((ROOT / "frontend/src/research.json").read_text(encoding="utf8"))
+            if comparison["full"]["end"] < previous["full"]["end"]:
+                raise ValueError("样本落后于已发布版本，保留原回测")
             (ROOT / "frontend/src/research.json").write_text(
                 json.dumps(comparison, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf8")
         sys.stdout.write(run.stdout)

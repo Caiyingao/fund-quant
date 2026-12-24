@@ -51,7 +51,10 @@ def crowding(symbol, day, prices, volumes):
     rolling = [sum(daily[i:i + 5]) for i in range(61)]
     rank = sum(x < rolling[-1] for x in rolling[:-1]) / 60
     hot = rank >= 0.90 and bars[day] / bars[days[-21]] >= 1.1
-    return dict(volumeRank=round(100 * rank, 1), hot=hot)
+    # Volume on down days is an observable pressure proxy, not actual capital outflow.
+    down = sum(vol[days[i]] for i in range(-5, 0) if bars[days[i]] < bars[days[i - 1]])
+    down_share = round(100 * down / rolling[-1], 1) if rolling[-1] else None
+    return dict(volumeRank=round(100 * rank, 1), hot=hot, downVolume=down_share)
 
 
 def risk_layers(code, series, quarters, prices, volumes):

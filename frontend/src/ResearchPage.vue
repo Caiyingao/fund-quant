@@ -2,10 +2,11 @@
 import { computed, useTemplateRef } from 'vue'
 import { shortNames } from './conditions'
 import type { observe } from './portfolioRisk'
-import type { Fund } from './report'
+import type { Fund, SignalReview } from './report'
+import ForwardReview from './ForwardReview.vue'
 import StrategyStudy from './StrategyStudy.vue'
 
-const props = defineProps<{ observation: ReturnType<typeof observe>; funds: Fund[] }>()
+const props = defineProps<{ observation: ReturnType<typeof observe>; funds: Fund[]; review?: SignalReview }>()
 defineEmits<{ back: [] }>()
 const comparison = useTemplateRef<HTMLElement>('comparison')
 const metrics = computed(() => props.observation?.long)
@@ -21,6 +22,7 @@ const number = (n: number | null, percent = false) => n === null ? '—' :
       <button @click="$emit('back')">回首页 ↑</button>
     </div>
     <div class="columns">
+      <div class="left">
       <section v-if="observation && metrics" class="panel context">
         <div class="hero">
           <span>{{ observation.day }} 收盘 · 市场环境</span>
@@ -49,24 +51,28 @@ const number = (n: number | null, percent = false) => n === null ? '—' :
             </div>
           </details>
           <details>
-            <summary>板块成交是否过热？</summary>
-            <p>参考 ETF 近 5 日平均成交量超过此前 60 个窗口的至少 90%，且 20 日涨幅达到 10%，记为过热。</p>
+            <summary>板块放量和下跌压力</summary>
+            <p>参考 ETF 近 5 日平均成交量超过此前 60 个窗口的至少 90%，且 20 日涨幅达到 10%，记为过热。跌日量占比是最近 5 日中下跌日成交量的占比，不能由此推断实际资金流出。</p>
             <div v-for="(r, i) in observation.risks" :key="funds[i].code" class="pair">
               <span>{{ shortNames[funds[i].code] }} · {{ r?.sector?.symbol.slice(2) ?? '—' }}</span>
               <b v-if="r?.sector?.crowding">{{ r.sector.crowding.volumeRank }}% · {{ r.sector.crowding.hot ? '过热' : '未触发' }}</b>
               <span v-else>数据不足</span>
+              <small v-if="r?.sector?.crowding?.downVolume != null">跌日量占比 {{ r.sector.crowding.downVolume }}%</small>
             </div>
           </details>
           <p>市场环境参考沪深 300、中证 1000 两只 ETF 和五只基金的走势。所有指数和 ETF 仅作观察。</p>
         </div>
       </section>
       <p v-else class="panel body">等待核实五只基金的同日净值和 GitHub 持仓。下方历史研究独立于个人账户。</p>
+      <ForwardReview :funds="funds" :review="review" />
+      </div>
       <div ref="comparison"><StrategyStudy /></div>
     </div>
   </div>
 </template>
 
 <style scoped>
+.left { display: grid; gap: 14px; min-width: 0; }
 .research { margin-top: 14px; }
 .heading { justify-content: space-between; padding: 0 6px; }
 .jump { display: none; }

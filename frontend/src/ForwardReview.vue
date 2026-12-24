@@ -1,0 +1,67 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { defenseReview } from './defense'
+import { shortNames } from './conditions'
+import { pct, type Fund, type SignalReview } from './report'
+
+const props = defineProps<{ funds: Fund[]; review?: SignalReview }>()
+const reviewPath = computed(() => defenseReview(props.funds))
+const state = computed(() => reviewPath.value?.now)
+const phases = { 20: '防守', 50: '观察', 80: '恢复' }
+const signals = { buy: '加仓', hold: '不动', sell: '减仓', pending: '待定' }
+const show = (x: number | null) => x === null ? '—' : pct(x)
+</script>
+
+<template>
+  <section class="panel follow">
+    <template v-if="state && reviewPath">
+      <div class="top"><h3>防守与恢复</h3><span>模拟 · {{ state.day }}</span></div>
+      <div class="phases">
+        <b v-for="(label, stage) in phases" :key="stage" :class="{ active: state.stage === Number(stage) }">{{ label }}</b>
+      </div>
+      <p>自 {{ state.since }} 进入{{ phases[state.stage] }}阶段。五基等权走势距近 20 日区间高点 {{ pct(state.dd, 1) }}，近 5 日 {{ pct(state.ret5, 1) }}。</p>
+      <p v-if="state.stage === 20">恢复观察需至少 3 只守住 20 日线且组合近 5 日上涨，已连续满足 {{ state.rebound }}/3 日。</p>
+      <p v-else-if="state.stage === 50">进一步恢复需 4 只守住 20 日线、至少 3 只短均线高于长均线且组合近 5 日上涨，已连续满足 {{ Math.min(5, state.strong) }}/5 日。</p>
+      <p v-else>若连续两日只有 2 只或更少守住 20 日线，将回到观察阶段。</p>
+      <details>
+        <summary>相似历史片段 · {{ reviewPath.matches.length }} 段</summary>
+        <p>按回撤、近 5 日涨跌和均线强弱匹配，片段至少间隔 20 个交易日。仅展示之后的等权走势，不预测胜率。</p>
+        <div v-if="reviewPath.matches.length" class="row"><span>起点</span><span>5 日</span><span>10 日</span><span>20 日</span></div>
+        <div v-for="m in reviewPath.matches" :key="m.day" class="row">
+          <span>{{ m.day.slice(2) }}</span><span v-for="(x, i) in m.returns" :key="i">{{ pct(x, 1) }}</span>
+        </div>
+        <p v-if="!reviewPath.matches.length">没有满足条件且已走完 20 个交易日的片段。</p>
+      </details>
+    </template>
+    <div class="top audit"><h3>14:45 信号复盘</h3><span>已记录 {{ review?.days ?? 0 }} 日</span></div>
+    <template v-if="review?.recent.length">
+      <p>最近一次 {{ review.recent[0].day }} {{ review.recent[0].at }}。按生成时持仓记录，未确认净值留空。</p>
+      <div class="row"><span>基金</span><span>信号</span><span>估算</span><span>实际</span></div>
+      <div v-for="r in review.recent" :key="r.code" class="row">
+        <span>{{ shortNames[r.code].slice(0, 4) }}</span><span>{{ signals[r.verdict] }}</span>
+        <span>{{ show(r.move) }}</span><span>{{ show(r.actual) }}</span>
+      </div>
+      <p v-if="review.count">已核对 {{ review.count }} 笔估值，平均绝对误差 {{ review.mae }} 个百分点，{{ review.outside }} 笔超出误差带。</p>
+      <p>按当天正式净值起算。加后涨、减后跌记为方向符合。未计费用和仓位大小，仅统计已到期的加减仓信号。</p>
+      <div v-for="h in review.horizons" :key="h.days" class="top">
+        <span>{{ h.days }} 个交易日后</span><b>{{ h.count ? h.positive + ' / ' + h.count + ' 笔符合' : '等待样本' }}</b>
+      </div>
+    </template>
+    <p v-else>尚无尾盘记录。交易日首次尾盘报告生成后留档，再用正式净值核对。未用历史回测补填。</p>
+    <p>仅作研究，买卖建议仍以「今日决策」为准。</p>
+  </section>
+</template>
+
+<style scoped>
+.follow { padding: 16px; font-size: 13px; }
+.top, .phases { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.top span, p { color: var(--soft); font-size: 12px; }
+.top { padding: 4px 0; }
+.phases { margin: 10px 0; }
+.phases b { flex: 1; background: var(--paper); color: var(--soft); text-align: center; padding: 7px; border-radius: 8px; }
+.phases .active { background: var(--teal); color: white; }
+p { line-height: 1.65; margin: 8px 0; }
+.row { display: grid; grid-template-columns: 1.15fr .9fr 1fr 1fr; gap: 3px; border-top: 1px solid var(--line); text-align: right; padding: 7px 0; font-size: 12px; }
+.row span:first-child { text-align: left; }
+.audit { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 14px; }
+</style>

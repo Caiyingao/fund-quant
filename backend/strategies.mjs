@@ -3,11 +3,11 @@ import { basket } from '../frontend/src/portfolioRisk.ts'
 import assert from 'node:assert/strict'
 
 export const codes = ['024481', '020900', '017470', '007491', '016874']
-export const modes = ['base', 'hold', 'trend', 'vol', 'crowd', 'mix']
+export const modes = ['base', 'hold', 'trend', 'vol', 'crowd', 'mix', 'monthly', 'defense']
 const mean = xs => xs.reduce((a, b) => a + b, 0) / xs.length
 const round = x => Math.round(x * 100) / 100
 
-export function targets(funds, history) {
+export function targets(funds, history, stage) {
   assert.deepEqual(funds.map(f => f.code), codes)
   const env = basket(funds, history[0].broad, 20)
   if (!env) return null
@@ -24,7 +24,7 @@ export function targets(funds, history) {
     const weak = flags[2] === true || penalty
     const mix = budget === null || flags.includes(null) || hot === null ? null
       : budget * (0.24 - 0.02 * rank) * (weak ? 0.5 : 1)
-    return { trend, vol: cap / 5, crowd, mix }
+    return { trend, vol: cap / 5, crowd, mix, monthly: mix, defense: stage / 500 }
   })
 }
 
@@ -40,6 +40,7 @@ export function rebalance(rows, targets, mode, value, cash, i, entries) {
     // Per review, move at most four percentage points per fund. Use signal NAV for share sizing.
     const amount = Math.min(Math.abs(delta), value * 0.04)
     if (delta > 0) {
+      if (mode === 'defense' && (target < 0.1 || r.nav < r.fast)) return
       if (i >= entries[r.fund.code].unlock) buys.push({ r, amount })
     } else {
       const eligible = r.holding.freeShares + r.holding.fee05Shares
@@ -115,7 +116,23 @@ export function compare(simulate, first, split, last, dates, nav) {
       row.gains.push(r.gain)
     })
   }
-  return { full, early: run(first, split, 0), late: run(split, last, 0), loss: run(first, last, 0.25),
+  // Anchor at the first eligible day, no overlapping outcome windows or parameter fitting.
+  const blocks = []
+  for (let i = first; i + 40 <= last; i += 40) {
+    const test = run(i, i + 40, 0)
+    blocks.push({ start: test.start, end: test.end, gains: test.results.map(r => r.gain),
+      drawdowns: test.results.map(r => r.drawdown) })
+  }
+  const timing = modes.map(mode => {
+    const offsets = mode === 'monthly' ? 20 : ['base', 'hold'].includes(mode) ? 1 : 5
+    const runs = Array.from({ length: offsets }, (_, offset) => simulate(mode, first, last, 0, { offset }))
+    return { mode, count: offsets, min: Math.min(...runs.map(r => r.gain)), max: Math.max(...runs.map(r => r.gain)),
+      worst: Math.min(...runs.map(r => r.drawdown)) }
+  })
+  // Freeze the research cutoff. Do not splice old fitted periods into the forward comparison.
+  const cutoff = dates.indexOf('2026-12-23')
+  const forward = cutoff >= 0 && last > cutoff ? run(cutoff, last, 0) : null
+  return { blocks, timing, forward, full, early: run(first, split, 0), late: run(split, last, 0), loss: run(first, last, 0.25),
     reuse: run(first, last, 0, { reuse: true }),
     noCash: run(first, last, 0, { invested: 10000 }),
     slow: run(first, last, 0, { interval: 20 }),

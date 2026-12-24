@@ -14,18 +14,34 @@ const strategies = [
   ['波动控仓', '用五基等权组合近 20 日波动率调整总仓位，目标年化波动率为 25%。'],
   ['拥挤防守', '在趋势策略上，参考板块走弱或过热时，将对应基金的目标仓位减半。'],
   ['综合策略', '按市场环境及波动率设总预算，五基内按 20 日涨跌排序，板块或重仓偏弱时降低对应权重。'],
+  ['低频综合', '沿用综合策略，固定每 20 个交易日检查一次，控制反复交易。'],
+  ['分批防守', '五基同步回撤时逐步降低仓位，企稳后分两级恢复。仅模拟，不代替首页建议。'],
 ]
+// The first release has no post-cutoff NAV yet. Later dated builds include this interval.
+const forward = study.forward as typeof study.full | null
 const selected = shallowRef<keyof typeof cases>('full')
-const focus = shallowRef(5)
+const focus = shallowRef(7)
 const period = computed(() => study[selected.value])
 const current = computed(() => period.value.results[focus.value])
+const timing = computed(() => study.timing[focus.value])
 const rolling = computed(() => study.rolling[focus.value])
 </script>
 
 <template>
   <section class="panel study">
-    <div class="title"><h3>六策略回测</h3><span>仅模拟 · 不参与实盘</span></div>
+    <div class="title"><h3>八策略回测</h3><span>仅模拟 · 不参与实盘</span></div>
     <p>五只基金和现金，模拟本金 5 万元。按收盘信号、下一交易日净值成交。样本截至 {{ study.full.end }}。</p>
+    <details class="forward">
+      <summary>新数据验证 · 2026-12-23 后</summary>
+      <p>从研究截止日按同一模拟本金重新起算。沿用已定参数，只统计此后新公布的净值。</p>
+      <template v-if="forward">
+        <p>截至 {{ forward.end }} · 收益 / 最大回撤</p>
+        <div v-for="(r, i) in forward.results" :key="r.mode" class="block">
+          <span>{{ strategies[i][0] }}</span><b>{{ pct(r.gain) }}</b><span>{{ pct(r.drawdown) }}</span>
+        </div>
+      </template>
+      <p v-else>等待首个新增净值日，暂无结果。</p>
+    </details>
     <label>对照场景
       <select v-model="selected">
         <option v-for="(label, key) in cases" :key="key" :value="key">{{ label }}</option>
@@ -50,6 +66,16 @@ const rolling = computed(() => study.rolling[focus.value])
       <p v-if="current.matureExits">有完整 10 日数据的 {{ current.matureExits }} 笔卖出中，{{ current.rebound }} 笔随后净值上涨。减仓后再次买入 {{ current.reentries }} 次。</p>
       <p>若按相同平均仓位每天再平衡持有五基组合，收益 {{ pct(current.matched.gain) }}，最大回撤 {{ pct(current.matched.drawdown) }}。此为事后对照，未计再平衡成本。</p>
       <details>
+        <summary>换个调仓日，结果有多大差别？</summary>
+        <p v-if="timing.count > 1">固定主样本，只改变首次调仓日。{{ timing.count }} 种起点的收益范围为 {{ pct(timing.min) }} 至 {{ pct(timing.max) }}，最差回撤 {{ pct(timing.worst) }}。</p>
+        <p v-else>此策略没有调仓日偏移测试。</p>
+        <p>每 40 个交易日重新建账。以下各段收益互不重叠，均为历史回放。</p>
+        <div v-for="part in study.blocks" :key="part.start" class="block">
+          <span>{{ part.start.slice(2) }} 至 {{ part.end.slice(2) }}</span>
+          <b>{{ pct(part.gains[focus]) }}</b><span>回撤 {{ pct(part.drawdowns[focus]) }}</span>
+        </div>
+      </details>
+      <details>
         <summary>更多指标和滚动对比</summary>
         <p>夏普比率 {{ current.sharpe ?? '—' }} · 卡玛比率 {{ current.calmar ?? '—' }} · 累计双边交易额占本金 {{ current.turnover }}%。短样本年化指标仅供比较。</p>
         <p v-if="current.mature">{{ current.mature }} 笔可评估的加仓中，{{ current.negative10 }} 笔在 10 个交易日后净值低于成交价。</p>
@@ -58,14 +84,15 @@ const rolling = computed(() => study.rolling[focus.value])
     </div>
     <details>
       <summary>资金、费用和调仓假设</summary>
-      <p>起始每只 8,000 元，余款留作现金。原规则每日评估，赎回款单独留存。四种动态策略每 5 个交易日评估，赎回款在成交 2 个交易日后才能复用，未满 7 天的份额不卖。模拟可在亏损时减仓。</p>
+      <p>起始每只 8,000 元，余款留作现金。原规则每日评估，赎回款单独留存。低频综合每 20 个交易日评估，其他动态策略默认每 5 个交易日评估，赎回款在成交 2 个交易日后才能复用，未满 7 天的份额不卖。模拟可在亏损时减仓。</p>
       <p>后段重新建账。满仓起步时每只 1 万元。复投场景让原规则也能复用到账资金。低频场景将动态策略调为每 20 个交易日评估。压力场景每笔多计 0.1% 成本，赎回款等待 4 个交易日。</p>
-      <p>不重建主观定投、历史 14:45 估值或实际成交。以上为固定区间研究，历史收益不代表当前账户收益。</p>
+      <p>不重建主观定投、历史 14:45 估值或实际成交。区间随定期回测更新，历史收益不代表当前账户收益。</p>
     </details>
   </section>
 </template>
 
 <style scoped>
+.block { display: flex; justify-content: space-between; column-gap: 6px; flex-wrap: wrap; font-size: 12px; padding: 5px 0; border-top: 1px solid var(--line); }
 .study { font-size: 13px; padding: 16px; scroll-margin-top: 12px; }
 .title, label { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
 .title span, p, .legend, .numbers span { color: var(--soft); font-size: 12px; }

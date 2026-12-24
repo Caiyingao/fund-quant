@@ -1,0 +1,133 @@
+// Node 24. The daily reminder reads the same decisions as the dashboard.
+// Only the Actions publishing step appends to the historical research ledger.
+import { readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { pathToFileURL } from 'node:url'
+import { join } from 'node:path'
+import assert from 'node:assert/strict'
+import { market, buildAllDecisions, parsePortfolio } from './engine.mjs'
+import { codes } from './strategies.mjs'
+import { observe } from '../frontend/src/portfolioRisk.ts'
+import { defenseReview } from '../frontend/src/defense.ts'
+
+const site = 'https://caiyingao.github.io/fund-quant/report.json'
+const holdings = 'https://api.github.com/repos/Caiyingao/fund-quant/contents/backend/holdings.json?ref=main'
+const stamp = ms => new Date(ms + 28800000).toISOString().slice(0, 19)
+const round = x => Math.round(x * 1000) / 1000
+const average = xs => xs.length ? round(xs.reduce((s, n) => s + n, 0) / xs.length) : null
+
+function fetchJson(url) {
+  const fresh = url + (url.includes('?') ? '&' : '?') + 't=' + Date.now()
+  return JSON.parse(execFileSync('curl', ['-q', '-fsS', '--max-time', '12', fresh],
+    { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }))
+}
+
+export function evaluate(report, book, now) {
+  const { pulse, funds } = report
+  assert(report.scope === 'portfolio' && pulse.base === report.generated)
+  for (const list of [funds, pulse.funds]) assert.deepEqual(list.map(f => f.code), codes)
+  const portfolio = parsePortfolio(book)
+  const clock = market(pulse, now, false)
+  const tail = clock.current && clock.status === '尾盘' && stamp(Date.parse(pulse.generated)).startsWith(clock.day)
+  for (const r of clock.rows) {
+    if (!tail || r.latest >= clock.day || !(r.band > 0) ||
+        (r.live && !stamp(Date.parse(r.asOf)).startsWith(clock.day))) {
+      r.live = false
+      r.reason = tail ? '时点或误差带异常' : '未取得当前有效尾盘数据'
+    }
+  }
+  const rows = buildAllDecisions(funds, clock, portfolio)
+  return { tail, rows, clock }
+}
+
+export function reconcile(report, history, now) {
+  const { pulse, funds } = report
+  const { rows, tail } = evaluate(report, report.portfolio, now)
+  const records = []
+  for (const entry of history) {
+    const { day, at, code, move, band, verdict } = entry
+    if (!codes.includes(code) || !['hold', 'buy', 'sell', 'pending'].includes(verdict) ||
+        typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day > pulse.day ||
+        typeof at !== 'string' || !/^14:(4[5-9]|5\d):\d{2}$/.test(at) ||
+        !(move === null || Number.isFinite(move)) || !(band === null || Number.isFinite(band))) continue
+    records.push({ day, at, code, move, band, verdict })
+  }
+  // One immutable cohort per trading day, including pauses. Never pick a later, better estimate.
+  if (tail && !records.some(r => r.day === pulse.day)) {
+    for (const r of rows) {
+      records.push({ day: pulse.day, at: stamp(Date.parse(pulse.generated)).slice(11), code: r.fund.code,
+        move: r.isLiveDecision ? r.estMove : null, band: r.isLiveDecision ? r.snapshot.band : null,
+        verdict: r.verdict })
+    }
+  }
+  const saved = records.slice(-120 * codes.length)
+  const scored = saved.map(r => {
+    const series = funds.find(f => f.code === r.code).series
+    const i = series.findIndex(s => s[0] === r.day)
+    const actual = i > 0 ? round(100 * (series[i][1] / series[i-1][1] - 1)) : null
+    const error = actual !== null && r.move !== null ? round(Math.abs(actual - r.move)) : null
+    const forward = [5, 10, 20].map(h => i >= 0 && series[i+h]
+      ? round(100 * (series[i+h][1] / series[i][1] - 1)) : null)
+    return { ...r, actual, error, forward }
+  })
+  const valid = scored.filter(r => r.error !== null)
+  const signals = scored.filter(r => ['buy', 'sell'].includes(r.verdict))
+  const horizons = [5, 10, 20].map((days, i) => {
+    const outcomes = signals.filter(r => r.forward[i] !== null)
+      .map(r => r.forward[i] * (r.verdict === 'sell' ? -1 : 1))
+    return { days, count: outcomes.length, positive: outcomes.filter(v => v > 0).length, mean: average(outcomes) }
+  })
+  const review = { records: saved, recent: scored.slice(-5), count: valid.length,
+    days: new Set(saved.map(r => r.day)).size, mae: average(valid.map(r => r.error)),
+    outside: valid.filter(r => r.error > r.band).length, horizons }
+  return review
+}
+
+function remind() {
+  const report = fetchJson(site)
+  const file = fetchJson(holdings)
+  assert(file.encoding === 'base64' && file.sha)
+  const book = JSON.parse(Buffer.from(file.content, 'base64').toString('utf8'))
+  const now = Date.now()
+  const { rows, tail, clock } = evaluate(report, book, now)
+  const risk = observe(report.funds, report.pulse.funds, rows.map(r => r.holding.amount))
+  const defense = defenseReview(report.funds)
+  const result = { beijing: stamp(now), session: clock.status, tail, generated: report.pulse.generated,
+    cash: book.cashPool, observation: risk && { day: risk.day, regime: risk.regime,
+      breadth: risk.short.breadth, corr20: risk.short.correlation, corr60: risk.long.correlation,
+      volatility: risk.long.volatility, contributions: risk.long.contributions,
+      defense: defense?.now, similarCount: defense?.matches.length },
+    funds: rows.map(r => {
+      const h = r.holding, s = r.snapshot
+      return { code: r.fund.code, latest: r.fund.latest, forDay: r.fund.forDay, verdict: r.verdict,
+        label: r.verdictLabel, reason: r.reason, hint: r.plainHint, state: r.state, amount: h.amount,
+        netReturnPct: h.netReturnPct, breakevenPct: h.breakevenPct, buy: r.allocation.suggestedAmount,
+        priority: r.allocation.priority, sellShares: r.sellSharesNow, lots: [h.freeShares, h.fee05Shares, h.fee15Shares],
+        asOf: s.asOf, expires: s.expires, quality: s.quality, move: r.estMove, band: s.band,
+        k: s.bandMultiplier, tailMAE: s.tailMAE, samples: s.history.length,
+        hot: s.risk?.sector?.crowding?.hot, risk: s.risk?.flags, drift: s.driftNote }
+    }) }
+  console.log(JSON.stringify(result))
+}
+
+function publish() {
+  const path = new URL('../frontend/public/report.json', import.meta.url)
+  const report = JSON.parse(readFileSync(path, 'utf8'))
+  const cache = join(process.env.RUNNER_TEMP, 'fund-quant-review.json')
+  let history = []
+  if (existsSync(cache)) history = JSON.parse(readFileSync(cache, 'utf8'))
+  else {
+    try { history = fetchJson(site).review?.records ?? [] }
+    catch { console.warn('::warning::Cannot recover previous review history from Pages') }
+  }
+  report.review = reconcile(report, history, Date.now())
+  writeFileSync(cache, JSON.stringify(report.review.records))
+  writeFileSync(path, JSON.stringify(report))
+  console.log('尾盘快照天数', report.review.days, '已核对估值', report.review.count)
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (process.argv[2] === '--publish') publish()
+  else if (process.argv[2] === '--live') remind()
+  else throw Error('Choose --live or --publish')
+}

@@ -55,7 +55,7 @@ def estimate_disclosure_date(period_end_str):
     return date(d.year + 1, 1, 25).isoformat()
 
 
-def fetch_top10_quarters(fund_code):
+def fetch_top10_quarters(fund_code, depth=4):
     """Fetch recent disclosed quarters across current & prior year to avoid look-ahead bias at year start."""
     fund_code = PROXIES.get(fund_code, fund_code)
     now_year = datetime.now(TZ).year
@@ -100,7 +100,7 @@ def fetch_top10_quarters(fund_code):
         except requests.RequestException as err:
             print(fund_code, f"{yr}季报重仓拉取失败", type(err).__name__)
     quarters = [seen[k] for k in sorted(seen, reverse=True)]
-    return quarters[:4]
+    return quarters[:depth]
 
 
 def _parse_qq_bars(symbol, payload, volumes):

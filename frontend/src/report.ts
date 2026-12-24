@@ -124,7 +124,7 @@ interface Trend {
 export interface RiskLayers {
   day: string
   broad: (Trend | null)[]
-  sector: (Trend & { crowding?: { volumeRank: number; hot: boolean } | null }) | null
+  sector: (Trend & { crowding?: { volumeRank: number; hot: boolean; downVolume?: number | null } | null }) | null
   correlation: number | null
   quarter: string | null
   proxy: string | null
@@ -181,7 +181,18 @@ export interface Pulse {
   funds: Snapshot[]
 }
 
+export interface SignalReview {
+  count: number
+  days: number
+  mae: number | null
+  outside: number
+  horizons: { days: number; count: number; positive: number; mean: number | null }[]
+  recent: { day: string; at: string; code: string; move: number | null; actual: number | null
+    verdict: 'hold' | 'buy' | 'sell' | 'pending' }[]
+}
+
 export interface Report {
+  review?: SignalReview
   start: string
   generated: string
   engine: string
