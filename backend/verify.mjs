@@ -1,7 +1,8 @@
 // Read the local report, exercise synthetic clocks in memory, never write research observations.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { reconcile, evaluate } from './audit.mjs'
+import { observe } from '../frontend/src/portfolioRisk.ts'
+import { reconcile, evaluate, refreshTail, evidence } from './audit.mjs'
 import { codes } from './strategies.mjs'
 import { allocation, brake } from './adaptive.mjs'
 import { classify, defensePath, defenseReview } from '../frontend/src/defense.ts'
@@ -17,6 +18,16 @@ for (const row of pulse.funds) {
     quality: '中', band: 0.6, estMove: -1 })
 }
 report.portfolio.cashPool = 0
+const fresh = structuredClone(pulse)
+const delayed = structuredClone(report)
+delayed.pulse.session = '已收盘'
+delayed.pulse.day = funds[0].latest
+assert.equal(refreshTail(delayed, now, () => JSON.stringify({ ...fresh, source: 'local' }), () => now), '本机补算')
+assert(evaluate(delayed, report.portfolio, now).rows.every(r => r.isLiveDecision))
+assert.equal(refreshTail(delayed, now, () => { throw Error() }), 'Pages')
+delayed.pulse.session = '盘中'
+assert.equal(refreshTail(delayed, now, () => JSON.stringify({ ...fresh, source: 'local' }), () => Date.parse(time('15:00'))), '本机补算无有效行情')
+assert.equal(delayed.pulse.session, '盘中')
 const first = reconcile(report, [], now)
 assert.deepEqual(first.records.map(r => r.code), codes)
 assert(first.records.every(r => r.verdict !== 'buy' && r.move === -1))
@@ -43,7 +54,21 @@ for (const [i, h] of closed.horizons.entries()) {
   assert(Math.abs(h.mean - diff / 2) < 0.001)
 }
 const shortLedger = ledger.map(r => ({ ...r, day: funds[0].series.at(-6)[0] }))
-assert.deepEqual(reconcile(report, shortLedger, Date.parse(time('15:00'))).horizons.map(h => h.count), [2, 0, 0])
+assert.deepEqual(reconcile(report, shortLedger, Date.parse(time('15:00'))).horizons.map(h => h.count), [2, 2, 0, 0])
+assert.deepEqual(closed.horizons.map(h => h.days), [1, 5, 10, 20])
+assert(closed.daily.some(d => d.day === mature && d.rows.length === 5 && d.valid === 4))
+const flat = { series: Array.from({ length: 106 }, () => ['', 1, 1, 1]) }
+const scores = { count: 10, mae: 0.6, outside: 1 }
+assert.equal(evidence(flat, scores).count, 10)
+assert.equal(evidence(flat, { ...scores, count: 9 }).level, '样本不足')
+assert.equal(evidence(flat, { ...scores, outside: 3 }).level, '误差偏大')
+const baskets = funds.map(f => ({ code: f.code, risk: { day: funds[0].latest, broad: [], quarter: '2026-09-30',
+  stocks: [{ symbol: 'same', name: '共同', weight: 10 }, { symbol: f.code, name: '独有', weight: 5 }] } }))
+const risk = observe(funds.map(f => ({ ...f, series: funds[0].series })), baskets, [100, 100, 100, 100, 100])
+assert.equal(risk.concentration.sharedWeight, 10)
+assert.equal(risk.concentration.shockLoss, 2.5)
+assert.equal(risk.concentration.covered, 15)
+assert.equal(risk.concentration.top.length, 1)
 const path = defensePath(funds)
 for (let i = 21; i < path.length; i += 7) {
   assert.deepEqual(defensePath(funds.map(f => ({ series: f.series.slice(0, i) }))), path.slice(0, i))
@@ -54,7 +79,7 @@ assert(matches.every((x, i) => x.offset + 20 < path.length &&
 console.log('Verified first snapshot, expiry, budget, code whitelist, delayed scoring and causal states')
 
 assert.deepEqual(closed.byFund.map(r => r.actions), [1, 1, 0, 0, 0])
-assert.equal(closed.byFund.reduce((s, r) => s + r.correct, 0), closed.horizons[1].positive)
+assert.equal(closed.byFund.reduce((s, r) => s + r.correct, 0), closed.horizons[2].positive)
 assert.equal(reconcile(report, [...ledger, ...ledger], Date.parse(time('15:00'))).count, 5)
 assert.equal(reconcile(report, shortLedger, Date.parse(time('15:00'))).byFund[0].actions, 0)
 const soft = { shock: 0, breadth: 3, ret5: 1, dd: -1, rebound: 0, strong: 0 }

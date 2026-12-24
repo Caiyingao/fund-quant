@@ -49,6 +49,33 @@ export function observe(funds: Fund[], snapshots: Snapshot[], amounts: number[])
   const short = basket(funds, broad, 20, amounts)
   const long = basket(funds, broad, 60, amounts)
   if (!short || !long) return null
-  return { day, short, long, risks, regime: short.score === null ? '缺少宽基数据'
+  const together = funds[0].series.slice(-60).map((r, i) => {
+    const moves = funds.map(f => f.series.at(i - 60)![1] / f.series.at(i - 61)![1] - 1)
+    return { day: r[0], move: dot(long.weights, moves), allDown: moves.every(x => x < 0) }
+  }).filter(x => x.allDown).sort((a, b) => a.move - b.move)
+  return { day, short, long, risks, concentration: concentration(funds, risks, long.weights, amounts),
+    downDays: together.length, worstTogether: together[0] ?? null, regime: short.score === null ? '缺少宽基数据'
     : ['普遍偏弱', '偏弱', '分化', '偏强', '普遍偏强'][short.score] }
+}
+
+// Current fund weights applied to published holdings. Do not infer the undisclosed portion.
+function concentration(funds: Fund[], risks: (Snapshot['risk'])[], weights: number[], amounts: number[]) {
+  const exposures = new Map<string, { symbol: string; name: string; weight: number; codes: string[] }>()
+  const quarters = new Set<string>()
+  let covered = 0
+  risks.forEach((risk, i) => {
+    if (!risk?.quarter || !weights[i]) return
+    quarters.add(risk.quarter)
+    for (const stock of risk.stocks) {
+      const row = exposures.get(stock.symbol) ?? { symbol: stock.symbol, name: stock.name, weight: 0, codes: [] }
+      row.weight += weights[i] * stock.weight
+      covered += weights[i] * stock.weight
+      row.codes.push(funds[i].code)
+      exposures.set(stock.symbol, row)
+    }
+  })
+  const shared = [...exposures.values()].filter(x => x.codes.length > 1).sort((a, b) => b.weight - a.weight)
+  const sharedWeight = sum(shared.map(x => x.weight))
+  return { covered, quarters: [...quarters], sharedWeight, top: shared.slice(0, 5),
+    shockLoss: sum(amounts) * sharedWeight / 100 * 0.05 }
 }

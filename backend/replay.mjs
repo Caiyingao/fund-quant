@@ -44,7 +44,7 @@ const model = fundsAt.map((funds, i) => {
   return weights
 })
 
-function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, reuse = false, interval = 5, invested = 8000, offset = 0, scale = 1, schedule, trace } = {}) {
+function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, reuse = false, interval = 5, invested = 8000, offset = 0, scale = 1, schedule, trace, staged = false } = {}) {
   const dynamic = ['trend', 'vol', 'crowd', 'mix', 'monthly', 'defense', 'adaptive'].includes(mode)
   const cadence = mode === 'monthly' ? 20 : interval
   const curve = [], exposures = [], settlements = []
@@ -101,6 +101,30 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
       // Emergency reductions must never also reallocate cash into a stronger name.
       rebalance(rows, model[i], mode, value, urgent ? 0 : portfolio.cashPool, i,
         portfolio.funds, schedule ? schedule(i) : scale, control)
+      if (staged) {
+        for (const r of rows) {
+          const entry = portfolio.funds[r.fund.code]
+          if (r.verdict === 'sell' && r.holding.netProfit < 0 && !urgent) {
+            // Require two closes below MA20 before trimming a loser in normal conditions.
+            if (!r.fund.series.slice(-2).every(x => x[1] < x[2])) {
+              r.verdict = 'hold'
+              r.sellSharesNow = 0
+            } else {
+              r.sellSharesNow = Math.min(r.sellSharesNow, Math.floor(value * 0.02 / r.nav * 100) / 100)
+              if (!r.sellSharesNow) r.verdict = 'hold'
+            }
+          }
+          if (r.verdict === 'buy' && entry.trimmed != null) {
+            // Use only closes after the reduction. No immediate reversal or full-size first refill.
+            if (i - entry.trimmed < 5 || r.ma20Streak < 3 || control < 1) {
+              r.verdict = 'hold'
+              r.allocation.suggestedAmount = 0
+            } else {
+              r.allocation.suggestedAmount = Math.min(r.allocation.suggestedAmount, Math.floor(value * 2) / 100)
+            }
+          }
+        }
+      }
     } else {
       for (const row of rows) {
         const code = row.fund.code
@@ -130,6 +154,9 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
       const confirm = dates[fill + 1] ?? '9999-12-31'
       if (r.verdict === 'buy') {
         const amount = r.allocation.suggestedAmount
+        const refill = entry.trimmed != null
+        if (staged && refill) assert(i - entry.trimmed >= 5 && control === 1 && r.ma20Streak >= 3)
+        delete entry.trimmed
         const charge = cents(amount * friction)
         fees += charge
         const shares = cents((amount - charge) / price)
@@ -142,7 +169,7 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
         if (r.dcaTier === 'strong') ep.addDone = true
         else ep.buys++
         entry.episode = { ...ep, lastNav: amount / shares, lastBuyDay: confirm }
-        orders.push({ code, day, fill: dates[fill], amount, side: h.shares ? 'add' : 'open',
+        orders.push({ code, day, fill: dates[fill], amount, refill, side: h.shares ? 'add' : 'open',
           blocked: history(code, i).block,
           forward10: fill + 10 <= end ? cents(100 * (nav(code, fill + 10) / price - 1)) : null })
       } else if (r.verdict === 'sell') {
@@ -164,7 +191,9 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
         entry.lots = calibrateLots(entry.lots, confirm, remain, cents(h.cost * remain / h.shares))
         if (!remain) Object.assign(entry, { unlock: fill + 3, armed: false, peakProfit: 0, halfDone: false })
         else if (r.sellSharesNow >= 0.3 * h.shares) entry.halfDone = true
-        orders.push({ code, day, fill: dates[fill], side: 'sell', amount, cost,
+        const underwater = h.netProfit < 0
+        if (underwater) entry.trimmed = fill
+        orders.push({ code, day, fill: dates[fill], side: 'sell', amount, cost, underwater,
           forward10: fill + 10 <= end ? cents(100 * (nav(code, fill + 10) / price - 1)) : null })
       }
     }
@@ -207,6 +236,23 @@ result.sensitivity = [0, 0.25].map(loss => {
 })
 result.comparison = compare(simulate, first, split, last, dates, nav)
 result.comparison.validation = validation(simulate, dates, begin, last)
+// Isolated comparison. Both variants start with the same historical loss and settlement rules.
+function compareRecovery(start, end, options = {}) {
+  const run = staged => {
+    const { gain, drawdown, exposure, turnover, fees, orders } = simulate('adaptive', start, end, 0.25, { ...options, staged })
+    const cuts = orders.filter(o => o.underwater)
+    const refills = orders.filter(o => o.refill && o.forward10 !== null)
+    return { gain, drawdown, exposure, turnover, fees, cuts: cuts.length,
+      refills: refills.length, positive: refills.filter(o => o.forward10 > 0).length }
+  }
+  return { start: dates[start], end: dates[end], prior: run(false), staged: run(true) }
+}
+const recoveryFolds = []
+for (let i = first; i + 60 <= last; i += 60) recoveryFolds.push(compareRecovery(i, i + 60))
+result.comparison.validation.recovery = {
+  full: compareRecovery(first, last), stress: compareRecovery(first, last, { delay: 5, friction: 0.002 }),
+  folds: recoveryFolds,
+}
 result.comparison.observations = result.observations
 result.comparison.coverage = result.coverage
 function extended(start, end) {

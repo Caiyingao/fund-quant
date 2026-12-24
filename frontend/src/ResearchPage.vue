@@ -2,7 +2,7 @@
 import { computed, useTemplateRef } from 'vue'
 import { shortNames } from './conditions'
 import type { observe } from './portfolioRisk'
-import type { Fund, SignalReview } from './report'
+import { money, pct, type Fund, type SignalReview } from './report'
 import ForwardReview from './ForwardReview.vue'
 import StrategyStudy from './StrategyStudy.vue'
 
@@ -43,6 +43,20 @@ const number = (n: number | null, percent = false) => n === null ? '—' :
             <span>{{ number(metrics.weights[i], true) }}</span>
             <b>{{ number(metrics.contributions[i], true) }}</b>
           </div>
+          <h3 class="section">共同下跌与重仓重叠</h3>
+          <p>近 60 个交易日有 {{ observation.downDays }} 天五只同时下跌。<template v-if="observation.worstTogether && metrics.weights.some(Boolean)">按当前基金权重回看，最差一天为 {{ observation.worstTogether.day }}，组合 {{ pct(observation.worstTogether.move * 100) }}。</template></p>
+          <template v-if="observation.concentration.covered">
+            <p>已识别的共同重仓约占基金市值 <b>{{ observation.concentration.sharedWeight.toFixed(1) }}%</b>。若这些股票同跌 5%，其余不变，估算影响约 {{ money(-observation.concentration.shockLoss) }}。</p>
+            <details>
+              <summary>查看共同重仓前五名</summary>
+              <div v-for="s in observation.concentration.top" :key="s.symbol" class="pair">
+                <span>{{ s.name }} · {{ s.codes.length }} 只持有</span><b>{{ s.weight.toFixed(2) }}%</b>
+                <small>{{ s.codes.map(code => shortNames[code].slice(0,4)).join('、') }}</small>
+              </div>
+              <p>季报截至 {{ observation.concentration.quarters.join('、') }}。按当前市值加权，包含联接基金对应 ETF，已识别重仓合计覆盖 {{ observation.concentration.covered.toFixed(1) }}%。未披露部分不推算，实际仓位可能已变。</p>
+            </details>
+          </template>
+          <p v-else>缺少持仓或可用季报，暂不估算共同重仓。</p>
           <details>
             <summary>查看十组基金联动</summary>
             <p>联动指日收益相关系数，越接近 1，涨跌越同步。上方指标取十组均值。以下使用近 60 日数据。</p>
@@ -82,6 +96,7 @@ const number = (n: number | null, percent = false) => n === null ? '—' :
 .hero h2 { font-size: 26px; color: white; margin: 6px 0 1px; }
 .tiles { display: grid; grid-template-columns: repeat(3,1fr); margin-top: 14px; font-size: 12px; }
 .tiles b { display: block; font-size: 20px; color: white; }
+.section { margin-top: 16px; }
 .body { padding: 16px; font-size: 13px; }
 .body p { color: var(--soft); margin: 6px 0 10px; }
 .line, .pair { display: grid; gap: 4px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
@@ -91,5 +106,6 @@ const number = (n: number | null, percent = false) => n === null ? '—' :
 .pair { grid-template-columns: 1fr auto; font-size: 12px; }
 summary { padding: 10px 0; }
 @media(max-width: 860px){ .jump { display: block; } .columns { grid-template-columns: minmax(0,1fr); } }
-@media(max-width: 370px){ .body { padding: 12px; font-size: 12px; } }
+@media(max-width: 370px){ .section { margin-top: 16px; }
+.body { padding: 12px; font-size: 12px; } }
 </style>

@@ -4,6 +4,9 @@ import type study from './research.json'
 import { pct } from './report'
 
 const props = defineProps<{ validation: typeof study.validation }>()
+const recovery = computed(() => props.validation.recovery)
+const deeper = computed(() => recovery.value.folds.filter(f => f.staged.drawdown < f.prior.drawdown).length)
+const variants = ['prior', 'staged'] as const
 const test = computed(() => props.validation.continuous)
 const folds = computed(() => props.validation.folds)
 const summary = computed(() => [
@@ -19,6 +22,19 @@ const names: Record<string, string> = { base: '原规则', hold: '持有不动',
 
 <template>
   <section class="validation">
+    <h4>亏损减仓与再入场 · 仅模拟</h4>
+    <p>{{ recovery.full.start }} 至 {{ recovery.full.end }}，五只初始浮亏均为 25%。分批方案在 {{ recovery.folds.length }} 个独立建账的 60 日区间中有 {{ deeper }} 段回撤更深。未启用实盘。</p>
+    <div class="line"><span>模拟方案</span><span>收益</span><span>最大回撤</span><span>平均仓位</span></div>
+    <div v-for="k in variants" :key="k" class="line">
+      <b>{{ k === 'prior' ? '动态风控' : '分批恢复' }}</b><span>{{ pct(recovery.full[k].gain) }}</span><span>{{ pct(recovery.full[k].drawdown) }}</span><span>{{ recovery.full[k].exposure }}%</span>
+    </div>
+    <details>
+      <summary>看减仓次数、再入场和压力测试</summary>
+      <p>平时亏损减仓需连续两日低于 20 日线，单次最多减组合市值的 2%。紧急防守沿用原规则。减仓后至少等 5 个交易日，连站 3 日且组合解除防守后，首次回补最多 2%。</p>
+      <p v-for="k in variants" :key="k">{{ k === 'prior' ? '动态风控' : '分批恢复' }}亏损减仓 {{ recovery.full[k].cuts }} 次，之后首次回补已满 10 日的 {{ recovery.full[k].refills }} 次中有 {{ recovery.full[k].positive }} 次上涨。每笔额外扣费 0.2%、赎回款 5 日后可用时，区间收益 {{ pct(recovery.stress[k].gain) }}，最大回撤 {{ pct(recovery.stress[k].drawdown) }}。</p>
+      <div class="line"><span>60 日起点</span><span>原回撤</span><span>新回撤</span><span>新收益</span></div>
+      <div v-for="f in recovery.folds" :key="f.start" class="line"><span>{{ f.start.slice(2) }}</span><span>{{ pct(f.prior.drawdown) }}</span><span>{{ pct(f.staged.drawdown) }}</span><span>{{ pct(f.staged.gain) }}</span></div>
+    </details>
     <h4>动态风控经得住换时间测试吗？</h4>
     <p>{{ folds.length }} 段历史检验中，滚动调参有 <b>{{ safer }} 段</b>回撤更小，<b>{{ wins }} 段</b>收益超过原规则。仅模拟。</p>
     <details>

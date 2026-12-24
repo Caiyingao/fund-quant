@@ -233,6 +233,7 @@ function choose(code: string) {
       <div id="fund-detail" ref="detail" tabindex="-1">
         <FundDetail
           :row="chosen"
+          :evidence="data.review?.evidence?.[chosen.fund.code]"
           :market="overview"
           :expired="expired(chosen.fund)"
           @edit="setPage('holdings')"

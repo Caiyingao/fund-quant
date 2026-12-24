@@ -2,8 +2,8 @@
 // Only the Actions publishing step appends to the historical research ledger.
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { pathToFileURL } from 'node:url'
-import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { dirname, join } from 'node:path'
 import assert from 'node:assert/strict'
 import { market, buildAllDecisions, parsePortfolio } from './engine.mjs'
 import { codes } from './strategies.mjs'
@@ -36,10 +36,36 @@ export function evaluate(report, book, now) {
       r.reason = tail ? '时点或误差带异常' : '未取得当前有效尾盘数据'
     }
   }
-  const rows = buildAllDecisions(funds, clock, portfolio)
+  const rows = buildAllDecisions(funds, clock, portfolio, report.review)
   return { tail, rows, clock }
 }
 
+// Similar confirmed closes, separated by at least ten trading days. Outcome is never a feature.
+export function evidence(fund, checked) {
+  const series = fund.series
+  const end = series.length - 1
+  const feature = i => {
+    const [, nav, fast, slow] = series[i]
+    return [100 * (nav / fast - 1), 100 * (fast / slow - 1), 100 * (nav / series[i - 5][1] - 1)]
+  }
+  const target = feature(end)
+  const returns = []
+  for (let i = end - 10; i >= 5; i--) {
+    const x = feature(i)
+    if (!x.every((v, j) => Number.isFinite(v) && Math.abs(v - target[j]) <= [4, 5, 5][j])) continue
+    returns.push(100 * (series[i + 10][1] / series[i][1] - 1))
+    i -= 9
+  }
+  returns.sort((a, b) => a - b)
+  const count = returns.length
+  const median = count ? round((returns[Math.floor((count - 1) / 2)] + returns[Math.floor(count / 2)]) / 2) : null
+  const level = checked.count < 10 || count < 5 ? '样本不足'
+    : checked.outside > checked.count * 0.2 || checked.mae > 1 ? '误差偏大' : '可供参考'
+  return { count, median, positive: returns.filter(x => x > 0).length,
+    errorCount: checked.count, mae: checked.mae, outside: checked.outside, level }
+}
+
+const horizonsDays = [1, 5, 10, 20]
 export function reconcile(report, history, now) {
   const { pulse, funds } = report
   const { rows, tail } = evaluate(report, report.portfolio, now)
@@ -72,32 +98,66 @@ export function reconcile(report, history, now) {
     const i = series.findIndex(s => s[0] === r.day)
     const actual = i > 0 ? round(100 * (series[i][1] / series[i-1][1] - 1)) : null
     const error = actual !== null && r.move !== null ? round(Math.abs(actual - r.move)) : null
-    const forward = [5, 10, 20].map(h => i >= 0 && series[i+h]
+    const forward = horizonsDays.map(h => i >= 0 && series[i+h]
       ? round(100 * (series[i+h][1] / series[i][1] - 1)) : null)
     return { ...r, actual, error, forward }
   })
   const valid = scored.filter(r => r.error !== null)
   const signals = scored.filter(r => ['buy', 'sell'].includes(r.verdict))
-  const horizons = [5, 10, 20].map((days, i) => {
+  const horizons = horizonsDays.map((days, i) => {
     const outcomes = signals.filter(r => r.forward[i] !== null)
       .map(r => r.forward[i] * (r.verdict === 'sell' ? -1 : 1))
     return { days, count: outcomes.length, positive: outcomes.filter(v => v > 0).length, mean: average(outcomes) }
   })
   const byFund = codes.map(code => {
     const checked = valid.filter(r => r.code === code).slice(-20)
-    const actions = signals.filter(r => r.code === code && r.forward[1] !== null)
+    const actions = signals.filter(r => r.code === code && r.forward[2] !== null)
     return { code, count: checked.length, mae: average(checked.map(r => r.error)),
       outside: checked.filter(r => r.error > r.band).length, actions: actions.length,
-      correct: actions.filter(r => r.forward[1] * (r.verdict === 'sell' ? -1 : 1) > 0).length }
+      correct: actions.filter(r => r.forward[2] * (r.verdict === 'sell' ? -1 : 1) > 0).length }
   })
-  const review = { records: saved, byFund, recent: scored.filter(r => r.day === scored.at(-1).day), count: valid.length,
+  const today = stamp(now).slice(0, 10)
+  const expected = new Set(funds[0].series.map(x => x[0]).filter(d => d >= '2026-12-24' && d <= today))
+  if (pulse.session === '已收盘' && pulse.day === today) expected.add(pulse.day)
+  for (const r of saved) expected.add(r.day)
+  const daily = [...expected].sort().reverse().slice(0, 20).map(day => {
+    const batch = scored.filter(r => r.day === day)
+    return { day, at: batch[0]?.at ?? null, valid: batch.filter(r => r.verdict !== 'pending').length,
+      rows: batch.map(({ code, verdict, forward }) => ({ code, verdict, forward })) }
+  })
+  const proof = Object.fromEntries(funds.map((f, i) => [f.code, evidence(f, byFund[i])]))
+  const review = { records: saved, daily, evidence: proof, byFund, recent: scored.filter(r => r.day === scored.at(-1).day), count: valid.length,
     days: new Set(saved.map(r => r.day)).size, mae: average(valid.map(r => r.error)),
     outside: valid.filter(r => r.error > r.band).length, horizons }
   return review
 }
 
+export function refreshTail(report, now, run = execFileSync, currentTime = Date.now) {
+  const clock = market(report.pulse, now, false)
+  const time = stamp(now).slice(11, 16)
+  if (time < '14:45' || time >= '15:00' || clock.live.length === codes.length) return 'Pages'
+  const script = join(dirname(fileURLToPath(import.meta.url)), 'intraday.py')
+  try {
+    const result = JSON.parse(run(process.env.FUND_PYTHON || 'python3', ['-B', script, '--local-tail'], {
+      input: JSON.stringify(report), encoding: 'utf8', timeout: 25000, maxBuffer: 2 * 1024 * 1024,
+    }))
+    assert(result.base === report.generated && result.source === 'local')
+    assert.deepEqual(result.funds.map(r => r.code), codes)
+    const local = market(result, currentTime(), false)
+    if (!local.hasActive || local.status !== '尾盘') return '本机补算无有效行情'
+    // Use one timestamp per report. Keep a partially available Pages report if local coverage is worse.
+    const published = market(report.pulse, currentTime(), false)
+    if (published.live.some(q => !local.live.some(r => r.code === q.code))) return 'Pages'
+    report.pulse = result
+    return '本机补算'
+  } catch {
+    return '本机补算不可用，沿用 Pages 检查'
+  }
+}
+
 function remind() {
   const report = fetchJson(site)
+  const source = refreshTail(report, Date.now())
   const file = fetchJson(holdings)
   assert(file.encoding === 'base64' && file.sha)
   const book = JSON.parse(Buffer.from(file.content, 'base64').toString('utf8'))
@@ -105,14 +165,16 @@ function remind() {
   const { rows, tail, clock } = evaluate(report, book, now)
   const risk = observe(report.funds, report.pulse.funds, rows.map(r => r.holding.amount))
   const defense = defenseReview(report.funds)
-  const result = { beijing: stamp(now), session: clock.status, tail, generated: report.pulse.generated,
+  const result = { source, scorecard: report.review?.horizons, latestReview: report.review?.daily?.[0], beijing: stamp(now), session: clock.status, tail, generated: report.pulse.generated,
     cash: book.cashPool, observation: risk && { day: risk.day, regime: risk.regime,
+      concentration: risk.concentration, downDays: risk.downDays, worstTogether: risk.worstTogether,
       breadth: risk.short.breadth, corr20: risk.short.correlation, corr60: risk.long.correlation,
       volatility: risk.long.volatility, contributions: risk.long.contributions,
       basketState: defense ? classify(defense.now) : null, defense: defense?.now, similarCount: defense?.matches.length },
     funds: rows.map(r => {
       const h = r.holding, s = r.snapshot
-      return { code: r.fund.code, latest: r.fund.latest, forDay: r.fund.forDay, verdict: r.verdict,
+      return { code: r.fund.code, evidence: report.review?.evidence?.[r.fund.code], reference: r.guide,
+        latest: r.fund.latest, forDay: r.fund.forDay, verdict: r.verdict,
         label: r.verdictLabel, reason: r.reason, hint: r.plainHint, state: r.state, amount: h.amount,
         netReturnPct: h.netReturnPct, breakevenPct: h.breakevenPct, buy: r.allocation.suggestedAmount,
         priority: r.allocation.priority, sellShares: r.sellSharesNow, lots: [h.freeShares, h.fee05Shares, h.fee15Shares],

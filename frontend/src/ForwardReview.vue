@@ -33,7 +33,20 @@ const show = (x: number | null) => x === null ? '—' : pct(x)
         <p v-if="!reviewPath.matches.length">没有满足条件且已走完 20 个交易日的片段。</p>
       </details>
     </template>
-    <div class="top audit"><h3>14:45 信号复盘</h3><span>已记录 {{ review?.days ?? 0 }} 日</span></div>
+    <div class="top audit"><h3>每日决策成绩单</h3><span>已记录 {{ review?.days ?? 0 }} 日</span></div>
+    <p>最近 20 个交易日的首次尾盘快照。缺失日单列，本机临时补算不写入云端。</p>
+    <details v-for="d in review?.daily" :key="d.day">
+      <summary>{{ d.day }} · {{ d.at ? d.at + ' 记录 ' + d.valid + '/5 只有效' : '未留存快照' }}</summary>
+      <template v-if="d.at">
+        <div class="daily"><span>基金 / 方向</span><span v-for="h in review?.horizons" :key="h.days">{{ h.days }} 日</span></div>
+        <div class="daily" v-for="r in d.rows" :key="r.code">
+          <span>{{ shortNames[r.code].slice(0,2) }} {{ signals[r.verdict] }}</span>
+          <span v-for="(x, i) in r.forward" :key="i">{{ x === null ? '—' : pct(x, 1) }}</span>
+        </div>
+        <p>表内为基金实际净值涨跌，未到期留空。仅加减仓统计方向。</p>
+      </template>
+      <p v-else>缺少尾盘记录，未计入方向统计。</p>
+    </details>
     <template v-if="review?.recent.length">
       <p>最近一次 {{ review.recent[0].day }} {{ review.recent[0].at }}。按生成时持仓记录，未确认净值留空。</p>
       <div class="row"><span>基金</span><span>信号</span><span>估算</span><span>实际</span></div>
@@ -73,5 +86,8 @@ const show = (x: number | null) => x === null ? '—' : pct(x)
 p { line-height: 1.65; margin: 8px 0; }
 .row { display: grid; grid-template-columns: 1.15fr .9fr 1fr 1fr; gap: 3px; border-top: 1px solid var(--line); text-align: right; padding: 7px 0; font-size: 12px; }
 .row span:first-child { text-align: left; }
+.daily { display: grid; grid-template-columns: 1.55fr repeat(4, 1fr); text-align: right; font-size: clamp(10px, 2.85vw, 12px); padding: 6px 0; }
+.daily span:first-child { text-align: left; }
+.follow summary { color: var(--teal); padding: 6px 0; }
 .audit { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 14px; }
 </style>

@@ -12,12 +12,13 @@ import {
   ChevronDown,
   AlertTriangle,
 } from '@lucide/vue'
-import { colors, price, pct, money, signedMoney } from './report'
+import { type Evidence, colors, price, pct, money, signedMoney } from './report'
 import type { DecisionRow, Market } from './conditions'
 import FundChart from './FundChart.vue'
 import RiskPanel from './RiskPanel.vue'
 
 const props = defineProps<{
+  evidence?: Evidence
   row: DecisionRow
   market: Market
   expired: boolean
@@ -209,6 +210,15 @@ const chartKeys = computed(() => {
           参考 ETF {{ snapshot.sectorClose.symbol.slice(2) }} 收盘 {{ pct(snapshot.sectorClose.move) }}，基金涨跌以正式净值为准。
         </p>
 
+        <details v-if="evidence" class="proof">
+          <summary>判断置信度 · {{ evidence.level }} · 相似走势 {{ evidence.count }} 段</summary>
+          <p v-if="evidence.median !== null">截至 {{ fund.latest }}，相似走势后 10 个交易日的涨跌中位数为 {{ pct(evidence.median) }}，其中 {{ evidence.positive }} 段上涨。</p>
+          <p v-else>没有找到已走完 10 个交易日的相似走势。</p>
+          <p v-if="evidence.errorCount">近 {{ evidence.errorCount }} 次尾盘估算平均偏差 {{ evidence.mae }} 个百分点，{{ evidence.outside }} 次超出误差带。</p>
+          <p v-else>尚无可核对的尾盘估算。收盘拟合误差单独列在下方。</p>
+          <p>按净值偏离 20 日线、两条均线的差距和近 5 日涨跌匹配。至少 5 段不重叠走势和 10 笔尾盘实测才评价误差。样本数量不能代表买卖成功率。</p>
+        </details>
+
         <!-- Action-specific execution strip -->
         <div v-if="row.verdict === 'buy'" class="exec-strip">
           建议金额 <b>{{ money(row.allocation.suggestedAmount) }}</b>（现金池 {{ row.allocation.suggestedPct }}%，优先级 #{{ row.allocation.priority }}）
@@ -399,6 +409,9 @@ const chartKeys = computed(() => {
 </template>
 
 <style scoped>
+.proof { font-size: 12px; margin-top: 9px; line-height: 1.6; }
+.proof summary { font-weight: 650; color: var(--teal); }
+.proof p { margin-top: 5px; color: var(--soft); }
 .answers {
   margin-top: 16px;
   font-size: 13px;

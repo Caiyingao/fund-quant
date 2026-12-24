@@ -60,6 +60,8 @@ jobs:
         env:
           SCHEDULE: ${{ github.event.schedule }}
         run: python backend/intraday.py
+      - name: Check independent tail refresh without network
+        run: python backend/verify_tail.py
       - name: Record first closing-session decisions and evaluate matured signals
         run: node backend/audit.mjs --publish
       - name: Check rate limits and stale estimate isolation offline
@@ -70,7 +72,7 @@ jobs:
         run: |
           study=frontend/src/research.json
           cache="$RUNNER_TEMP/fund-quant-research.json"
-          if test -s "$cache" && jq -e --slurpfile baked "$study" '.full.end > $baked[0].full.end and (.full.results|length)==9 and (.timing|length)==9 and (.validation.folds|length)>0 and .twoYears.full.end==.full.end and (.twoYears.coverage|length)==5 and (.twoYears.full.results|length)==9' "$cache" > /dev/null; then
+          if test -s "$cache" && jq -e --slurpfile baked "$study" '.full.end > $baked[0].full.end and (.full.results|length)==9 and (.timing|length)==9 and (.validation.folds|length)>0 and .validation.recovery.full.end==.full.end and .twoYears.full.end==.full.end and (.twoYears.coverage|length)==5 and (.twoYears.full.results|length)==9' "$cache" > /dev/null; then
             cp "$cache" "$study"
           fi
           hour=$(TZ=Asia/Shanghai date +%H)

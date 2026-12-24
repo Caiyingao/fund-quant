@@ -4,6 +4,8 @@ import math
 import os
 import re
 import time
+import sys
+from contextlib import redirect_stdout
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -465,6 +467,67 @@ def window(now):
     return "盘前" if t < "09:30" else "午休"
 
 
+def pack_model(fund, model, prices):
+    """Only public coefficients and reference closes. No holdings or broker credentials."""
+    return {**model, "beta": model["beta"].tolist(),
+            "closes": {s: prices[s][fund["latest"]] for s in model["symbols"]}}
+
+
+def local_tail(report, clock=lambda: datetime.now(TZ), fetch=quotes):
+    """Read-only independent quote refresh. Never update the official frozen cohort."""
+    now = clock()
+    day = now.date().isoformat()
+    if window(now) != "尾盘":
+        raise ValueError("非交易日尾盘")
+    pulse = report["pulse"]
+    funds = report["funds"]
+    if (report["scope"] != "portfolio" or pulse["base"] != report["generated"]
+            or [f["code"] for f in funds] != list(FUNDS)
+            or [r["code"] for r in pulse["funds"]] != list(FUNDS)):
+        raise ValueError("报告版本不一致")
+    previous = opendate[opendate.index(day) - 1]
+    models, prices, symbols = {}, {}, set()
+    for fund, old in zip(funds, pulse["funds"]):
+        code = fund["code"]
+        model = old.get("quoteModel")
+        if (not model or fund["forDay"] != day or fund["latest"] != previous
+                or old["latest"] != previous or fund["series"][-1][0] != previous):
+            continue
+        etfs = FACTORS.get(code, BASKET)
+        stocks = model["top10"]
+        if (tuple(model["symbols"]) != etfs or len(stocks) > 10
+                or any(not re.fullmatch(r"(sh|sz|bj)\d{6}|hk\d{5}", s) or not 0 < w <= 100 for s, w in stocks)
+                or bool(stocks) != model["useHybrid"]
+                or len(model["beta"]) != len(etfs) + int(bool(stocks))
+                or not all(math.isfinite(x) for x in model["beta"])
+                or not all(0 < model["closes"][s] < 1e7 for s in etfs)):
+            raise ValueError("模型参数不完整")
+        for sym in etfs:
+            prices[sym] = {previous: model["closes"][sym]}
+        models[code] = {**model, "beta": np.asarray(model["beta"], dtype=float)}
+        symbols.update(etfs)
+        symbols.update(s for s, _ in stocks)
+    if not symbols:
+        raise ValueError("缺少与上一交易日对齐的模型")
+    ticks = fetch(symbols)
+    now = clock()
+    if window(now) != "尾盘" or now.date().isoformat() != day:
+        raise ValueError("已过尾盘")
+    ticks = {sym: tick for sym, tick in ticks.items() if tick[0] >= now.replace(hour=14, minute=45, second=0, microsecond=0)}
+    rows = []
+    for fund, old in zip(funds, pulse["funds"]):
+        item, _ = assess(fund, models.get(fund["code"]), prices, ticks, now, "尾盘")
+        for key in ("history", "tailMAE", "risk"):
+            item[key] = old.get(key)
+        for stock in (item["risk"] or {}).get("stocks", []):
+            stock.pop("live", None)
+        if len(item["history"]) >= 5 and item["tailMAE"] > 1.5:
+            item.update(quality="低", signal="暂停", tone="pause", reason="实测尾盘误差过大")
+        rows.append(item)
+    return dict(base=report["generated"], day=day, generated=now.isoformat(timespec="seconds"),
+                session="尾盘", funds=rows, source="local")
+
+
 def publish():
     report = json.loads((PUBLIC / "report.json").read_text(encoding="utf8"))
     if report.get("scope") != "portfolio":
@@ -505,6 +568,8 @@ def publish():
     for f in funds:
         code = f["code"]
         item, move = assess(f, models[code], prices, ticks, now, session)
+        if models[code] is not None:
+            item["quoteModel"] = pack_model(f, models[code], prices)
         risk = risk_layers(code, f["series"], quarters_map, prices, volumes)
         if item.get("estMove") is not None:
             for stock in risk["stocks"]:
@@ -558,4 +623,11 @@ def publish():
 
 
 if __name__ == "__main__":
-    publish()
+    if sys.argv[1:] == ["--local-tail"]:
+        with redirect_stdout(sys.stderr):
+            local = local_tail(json.load(sys.stdin))
+        print(json.dumps(local, ensure_ascii=False, allow_nan=False))
+    elif not sys.argv[1:]:
+        publish()
+    else:
+        raise SystemExit("Unknown command")

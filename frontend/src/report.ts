@@ -184,7 +184,21 @@ export interface Pulse {
   funds: Snapshot[]
 }
 
+export interface Evidence {
+  count: number
+  median: number | null
+  positive: number
+  errorCount: number
+  mae: number | null
+  outside: number
+  level: string
+}
+
 export interface SignalReview {
+  evidence?: Record<string, Evidence>
+  daily?: { day: string; at: string | null; valid: number; rows: {
+    code: string; verdict: 'buy' | 'hold' | 'sell' | 'pending'; forward: (number | null)[]
+  }[] }[]
   byFund?: { code: string; count: number; mae: number | null; outside: number; actions: number; correct: number }[]
   count: number
   days: number

@@ -64,3 +64,16 @@ for (const s of stress) {
   if (s.mode === 'hold') assert.deepEqual(s.costly, s.normal)
 }
 console.log('Verified training cutoffs, locked multipliers, consecutive test windows and stress bounds')
+
+const recovery = study.validation.recovery
+assert.equal(recovery.full.start, study.full.start)
+assert.equal(recovery.full.end, study.full.end)
+assert.equal(recovery.folds.length, Math.floor((study.observations - 1) / 60))
+for (const period of [recovery.full, recovery.stress, ...recovery.folds]) {
+  for (const item of [period.prior, period.staged]) {
+    assert(item.positive <= item.refills && item.refills <= item.cuts)
+    assert(item.fees >= 0 && item.turnover >= 0 && item.exposure >= 0 && item.exposure <= 100)
+    assert(Number.isFinite(item.gain) && item.drawdown <= 0 && item.drawdown >= -100)
+  }
+}
+console.log('Verified isolated staged recovery and delayed settlement stress')
