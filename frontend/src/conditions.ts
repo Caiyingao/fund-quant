@@ -10,6 +10,7 @@ import {
   type HoldingState,
   type Pulse,
   type Snapshot,
+  type SignalReview,
 } from './report'
 import { analyzeLots, resolveUserHolding, TRACKING_START, type HoldingsFile } from './portfolio'
 
@@ -366,9 +367,10 @@ export function evaluateTentative(fund: Fund, holding: HoldingData, move: number
 export interface LiveRow extends Snapshot {
   timely: boolean
   live: boolean
+  reference?: { move: number; asOf: string }
 }
 
-export function market(pulse: Pulse | undefined, now: number, failed: boolean) {
+export function market(pulse: Pulse | undefined, now: number, failed: boolean, bookStatus = '') {
   const cn = new Date(now + 28800000).toISOString()
   const day = cn.slice(0, 10)
   const clock = cn.slice(11, 16)
@@ -387,20 +389,29 @@ export function market(pulse: Pulse | undefined, now: number, failed: boolean) {
   const rows: LiveRow[] = pulse?.funds.map(row => {
     const stamp = Date.parse(row.asOf ?? '')
     const end = Date.parse(row.expires ?? '')
-    const timely = current && stamp <= generated && generated - stamp <= 180000 &&
-      now < end && end - stamp <= 600000
-    const live = timely && row.signal === '估算有效' && row.tone === 'hold' &&
+    const accepted = row.signal === '估算有效' && row.tone === 'hold' &&
       ['中', '较高'].includes(row.quality) && Number.isFinite(row.estMove) &&
       Number.isFinite(row.band) && row.band! > 0
-    return {
-      ...row,
-      timely,
-      live,
-      reason: !current ? status : !timely && row.expires ? '快照已过期' : row.reason,
-    }
+    const sampled = isCurrent && stamp <= generated && generated <= now && generated - stamp <= 180000 &&
+      typeof row.asOf === 'string' && row.asOf.startsWith(day) && end > stamp && end - stamp <= 600000
+    const timely = !!sampled && current && stamp >= sessionStart && now < end
+    const live = timely && accepted
+    // Reference figures never enter evaluateTentative or the budget allocator.
+    const prior = row.lastEstimate
+    const reference = accepted && sampled ? { move: row.estMove!, asOf: row.asOf! }
+      : prior && prior.latest === row.latest && typeof prior.asOf === 'string' && prior.asOf.startsWith(day) &&
+        Date.parse(prior.asOf) <= now && Number.isFinite(prior.move) ? prior : undefined
+    const reason = failed ? '报告读取失败，暂停建议'
+      : status === '已收盘' ? '已收盘，等待正式净值'
+      : status === '午休' ? '午休，等待下午行情'
+      : status === '休市' ? '今日休市' : status === '盘前' ? '盘前，等待开盘'
+      : !current ? (status === '尾盘' ? '等待今天的尾盘估算' : '等待本时段的新行情')
+      : !accepted ? (row.quality === '低' ? '估算质量低，暂停建议' : row.signal === '暂停' ? row.reason : '行情字段不完整')
+      : !timely ? (now >= end ? '估算已过期，等待更新' : '行情时间不匹配，暂停建议') : row.reason
+    return { ...row, timely, live, reference, reason }
   }) ?? []
   const live = rows.filter(r => r.live)
-  return { status, rows, live, day, current, hasActive: live.length > 0 }
+  return { status, rows, live, day, current, bookStatus, hasActive: live.length > 0 }
 }
 
 export type Market = ReturnType<typeof market>
@@ -436,6 +447,7 @@ export interface DecisionRow {
   estDayProfit: number | null
   changeLabel: string
   changePct: number
+  guide?: { label: string; hint: string; previous?: string }
   confirmedAdvice: ActionAdvice
   triggerSummary: string
   ma20Hint: string
@@ -502,13 +514,52 @@ export function describeLongMA(fund: Fund) {
   return { longMaLabel: `${labelPrefix}中位 ${pct(dev, 1)}`, longMaTone: 'mid' as const }
 }
 
+// A watch list based on confirmed NAVs. Never change the executable verdict or its allocation.
+function watchPlan(r: DecisionRow, book: HoldingsFile | null) {
+  const entry = book?.funds[r.fund.code]
+  if (!entry) return { label: '核对持仓', hint: '先核对当前持有份额和成本' }
+  if (entry.pending) return { label: '先确认', hint: '上一笔交易待确认，先核对成交份额' }
+  if (r.action === '临界核对') return { label: '暂不操作', hint: r.plainHint }
+  const advice = r.confirmedAdvice
+  if (advice.tone === 'sell' || advice.tone === 'reduce') {
+    return { label: '关注减仓', hint: advice.tone === 'reduce' ? '利润回撤触及保护线，复核止盈条件' : '触及利润保护条件，复核趋势和扣费后收益' }
+  }
+  if (advice.tone === 'buy' || advice.tone === 'add') {
+    const blocked = !book?.cashPool || r.allocation.costSharePct >= 30 || !r.allocation.rem20dAmount
+    if (blocked) return { label: '暂不加仓', hint: !book?.cashPool ? '趋势达标，现金池暂无预算' : '先核对单只仓位和剩余额度' }
+    return { label: '关注加仓', hint: '趋势达标，等新行情复核走势和预算' }
+  }
+  if (advice.state === 'EMPTY') return { label: '继续观望', hint: '等均线转强并连续 3 天站上 20 日线' }
+  const label = '持有观察'
+  if (advice.state === 'PENDING') return { label, hint: '暂不加减仓，扣费后收益达 10% 再看利润保护' }
+  if (advice.state === 'ARMED') return { label, hint: '已开启利润保护，留意回撤和 20 日线' }
+  if (r.nav <= r.fast) {
+    const gap = r.fund.triggers.standMa20Pct
+    return { label, hint: gap > 0 ? `暂不加仓，距站上 20 日线约差 ${gap.toFixed(1)}%` : '暂不加仓，等连续 3 天站上 20 日线' }
+  }
+  return { label, hint: r.ma20Streak < 3 ? `站上 20 日线 ${r.ma20Streak}/3 天，等企稳` : advice.reason }
+}
+
 export function buildAllDecisions(
   funds: Fund[],
   marketState: Market,
   portfolio: HoldingsFile | null,
+  review?: SignalReview,
 ): DecisionRow[] {
-  const rows = decisionInputs(funds, marketState, portfolio)
-  return allocateDecisions(rows, portfolio, marketState.day)
+  const rows = allocateDecisions(decisionInputs(funds, marketState, portfolio), portfolio, marketState.day)
+  for (const r of rows) {
+    if (r.verdict !== 'pending') continue
+    const saved = r.snapshot?.lastAdvice
+    const tail = review?.recent.find(v => v.code === r.fund.code && v.day === marketState.day && v.move !== null)
+    const record = tail && tail.verdict !== 'pending' ? { at: tail.day + 'T' + tail.at, verdict: tail.verdict }
+      : saved?.at.startsWith(marketState.day) ? saved : undefined
+    const time = record?.at.slice(11, 16)
+    const previous = record && time
+      ? `${time} ${time >= '14:45' ? '尾盘' : '盘中'}记录 · ${({ buy: '加仓', sell: '减仓', hold: '不动' })[record.verdict]}`
+      : undefined
+    r.guide = { ...watchPlan(r, portfolio), previous }
+  }
+  return rows
 }
 
 export function decisionInputs(funds: Fund[], marketState: Market, portfolio: HoldingsFile | null): DecisionRow[] {
@@ -573,8 +624,9 @@ export function decisionInputs(funds: Fund[], marketState: Market, portfolio: Ho
     let estMove: number | null = null
     let estDayProfit: number | null = null
 
-    if (fund.forDay === marketState.day && snapshot?.latest === fund.latest && snapshot.live && snapshot.estMove !== null && snapshot.estMove !== undefined) {
-      estMove = snapshot.estMove
+    const reference = fund.forDay === marketState.day && snapshot?.latest === fund.latest ? snapshot.reference : undefined
+    if (reference && snapshot?.live && !marketState.bookStatus) {
+      estMove = reference.move
       estDayProfit = holding.shares > 0 ? Math.round(holding.amount * (estMove / 100) * 100) / 100 : null
       const band = snapshot.band!
       const liveAdvice = evaluateTentative(fund, holding, estMove, marketState.day)
@@ -601,14 +653,19 @@ export function decisionInputs(funds: Fund[], marketState: Market, portfolio: Ho
     if (!registered || pending || !isLiveDecision) {
       tone = 'pause'
       dcaTier = null
-      sourceTag = isLiveDecision ? sourceTag : marketState.status
-      action = !registered ? '持仓未同步' : pending ? '交易待确认' : '仅供复盘'
-      reason = !registered ? '请下拉刷新 GitHub 持仓。'
+      const confirmed = fund.latest === marketState.day
+      const needsBook = snapshot?.live && !!marketState.bookStatus
+      sourceTag = confirmed ? '正式净值' : needsBook ? '待核实' : reference && !snapshot?.live ? '仅参考' : marketState.status
+      action = !registered || needsBook ? '持仓未同步' : pending ? '交易待确认' : '仅供复盘'
+      reason = !registered || needsBook ? (marketState.bookStatus || '持仓未同步') + '，暂停操作'
         : pending ? '已有一笔' + (pending.side === 'buy' ? '定投' : '减仓') + '待确认，请核对实际成交份额。'
         : marketState.status === '读取失败' ? '报告读取失败，请刷新页面。'
-        : fund.forDay !== marketState.day ? '暂无当日对应的净值和行情。'
-        : snapshot?.latest !== fund.latest ? '快照与确认净值日期不一致。'
-        : snapshot?.reason || '缺少有效行情。'
+        : confirmed ? '今日正式净值已更新'
+        : marketState.status === '休市' ? '今日休市'
+        : fund.forDay !== marketState.day ? '等待最新正式净值与行情'
+        : !snapshot ? '尚未发布行情'
+        : snapshot.latest !== fund.latest ? '行情与净值日期不一致'
+        : snapshot.reason || '等待有效行情'
     }
 
     const isLossMode = state === 'LOSS'
@@ -656,8 +713,9 @@ export function decisionInputs(funds: Fund[], marketState: Market, portfolio: Ho
       isLiveDecision,
       estMove,
       estDayProfit,
-      changeLabel: estMove !== null ? '今估' : (fund.latest === marketState.day ? '今日' : fund.latest.slice(5).replace('-', '/')),
-      changePct: estMove !== null ? estMove : fund.change,
+      changeLabel: reference ? (snapshot?.live ? '估算 ' : '上次估算 ') + reference.asOf.slice(11, 16)
+        : (fund.latest === marketState.day ? '今日净值' : fund.latest.slice(5).replace('-', '/') + ' 净值'),
+      changePct: reference?.move ?? fund.change,
       confirmedAdvice,
       triggerSummary,
       ma20Hint,
@@ -728,9 +786,8 @@ export function allocateDecisions(rows: DecisionRow[], portfolio: HoldingsFile |
       r.verdict = 'pending'
       r.verdictLabel = '待定'
       r.plainHint = r.action === '交易待确认' ? '请先确认上一笔交易'
-        : r.action === '持仓未同步' ? '请刷新持仓后再查看个人建议。'
         : r.action === '临界核对' ? '估算误差会改变结论，暂不操作'
-        : '未取得有效估算，暂停操作'
+        : r.reason
     } else if (r.tone === 'buy' || r.tone === 'add') {
       if (r.allocation.suggestedAmount <= 0) {
         r.action = cashPool <= 0 ? '条件达标，暂无预算' : '暂不加仓'

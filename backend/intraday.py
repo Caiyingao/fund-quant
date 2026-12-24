@@ -204,6 +204,9 @@ def quotes(symbols):
             r = requests.get("https://qt.gtimg.cn/q=" + ",".join(batch), timeout=8, headers=HEADERS)
             r.raise_for_status()
         except requests.RequestException as err:
+            if err.response is not None and err.response.status_code in (403, 429):
+                print("::warning::行情服务限制访问，停止本轮剩余批次", err.response.status_code)
+                break
             print("行情不可用", type(err).__name__)
             continue
         for symbol, raw in re.findall(r'v_([a-z]{2}\d{5,6})="([^"]+)"', r.content.decode("gb18030", "replace")):
@@ -490,9 +493,9 @@ def publish():
         models[code] = fit(f, prices, [] if code in FACTORS else quarters_map[code], tail_errs)
 
     now = datetime.now(TZ)
-    if os.getenv("SCHEDULE") == "20 6 * * 1-5" and now.date().isoformat() in opendate:
-        delay = (now.replace(hour=14, minute=45, second=0, microsecond=0) - now).total_seconds()
-        if 0 < delay <= 25 * 60:
+    if os.getenv("SCHEDULE") == "7,20 6 * * 1-5" and now.date().isoformat() in opendate:
+        delay = (now.replace(hour=14, minute=45, second=15, microsecond=0) - now).total_seconds()
+        if 0 < delay <= 39 * 60:
             time.sleep(delay)
     ticks = quotes(all_symbols)
     now = datetime.now(TZ)
@@ -508,6 +511,12 @@ def publish():
                 tick = ticks.get(stock["symbol"])
                 if tick and 0 <= (now - tick[0]).total_seconds() <= 180:
                     stock["live"] = dict(at=tick[0].isoformat(timespec="seconds"), move=round(tick[1], 2))
+        # The closing move belongs to the reference ETF, never to the fund itself.
+        proxy = (risk.get("sector") or {}).get("symbol")
+        tick = ticks.get(proxy)
+        if (session == "已收盘" and tick and tick[0].date() == now.date()
+                and "15:00" <= tick[0].strftime("%H:%M") <= "15:10" and tick[0] <= now):
+            item["sectorClose"] = dict(symbol=proxy, move=round(tick[1], 2), at=tick[0].isoformat(timespec="seconds"))
         item["risk"] = risk
         records = ledger.setdefault(code, {})
         if session == "尾盘" and move is not None:

@@ -26,7 +26,11 @@ const summary = computed(() => {
 
   const buyRows = rows.filter(r => r.verdict === 'buy')
   const sellRows = rows.filter(r => r.verdict === 'sell')
-  const pendingRows = rows.filter(r => r.verdict === 'pending')
+  const references = rows.filter(r => r.guide)
+  const onlyReference = references.length === rows.length
+  const watchBuy = references.filter(r => r.guide?.label === '关注加仓').length
+  const watchSell = references.filter(r => r.guide?.label === '关注减仓').length
+  const allHold = rows.every(r => r.guide?.label === '持有观察')
   const holdCount = rows.filter(r => r.verdict === 'hold').length
   const totalBuyAmt = buyRows.reduce((s, r) => s + r.allocation.suggestedAmount, 0)
   const totalSellShares = sellRows.reduce((s, r) => s + r.sellSharesNow, 0)
@@ -34,22 +38,24 @@ const summary = computed(() => {
   const parts: string[] = []
   if (sellRows.length) parts.push(`${sellRows.length} 只减仓`)
   if (buyRows.length) parts.push(`${buyRows.length} 只加仓`)
-  if (pendingRows.length) parts.push(`${pendingRows.length} 只待定`)
+  if (references.length) parts.push(`${references.length} 只仅参考`)
 
   const core = parts.length ? parts.join(' · ') : '全部不动'
   const st = props.market.status
   const suffix = st === '已收盘' ? '（已过 15:00）' : st === '休市' ? '（今日休市）' : st === '尾盘' ? '（以快照截止时间为准）' : ''
-  const headline = `今天：${core}${suffix}`
-
-  const nextLook = st === '已收盘'
-    ? '明天 14:45 看尾盘估算'
-    : st === '休市'
-      ? '下个交易日 14:45 看尾盘估算'
-      : st === '尾盘'
-        ? (props.market.live.length ? '仅在各基金快照有效期内参考' : '等待 14:45 尾盘刷新')
-        : '今天 14:45 看尾盘估算再决定'
+  const headline = onlyReference
+    ? allHold ? `${rows.length} 只持有观察，暂不加减仓` : '持仓建议 · 下一步看什么'
+    : `今天：${core}${suffix}`
+  const nextLook = onlyReference
+    ? st === '读取失败' ? '刷新失败，以下按上次正式净值参考'
+    : st === '已收盘' && date !== props.market.day ? '收盘后先看上次净值，今晚净值公布后再更新'
+    : st === '已收盘' || st === '休市' ? '按正式净值复盘，下个交易日再核对行情'
+    : props.market.live.length && props.market.bookStatus ? props.market.bookStatus + '，先按正式净值参考'
+    : '按正式净值观察，等盘中行情确认后再操作'
+    : st === '尾盘' ? '请留意每只估算的到期时间' : '今天 14:45 看尾盘估算再决定'
 
   return {
+    onlyReference, watchBuy, watchSell,
     date,
     totalAmount,
     totalProfit,
@@ -57,7 +63,7 @@ const summary = computed(() => {
     estDayProfit,
     buyCount: buyRows.length,
     sellCount: sellRows.length,
-    pendingCount: pendingRows.length,
+    referenceCount: references.length,
     holdCount,
     totalBuyAmt,
     totalSellShares,
@@ -67,13 +73,15 @@ const summary = computed(() => {
 })
 
 const timing = computed(() => {
-  const { live, status, current } = props.market
+  const { live, current } = props.market
   if (live.length) {
     const end = live.map(r => r.expires!).sort()[0]
     return `${live.length} 只估算有效 · 最早 ${end.slice(11, 19)} 到期`
   }
+  if (props.rows.every(r => r.fund.latest === props.market.day)) return '已切换到正式净值'
+  if (props.rows.some(r => r.snapshot?.reference)) return '上次估算仅供查看，不能用于操作'
   if (current) return '点开单只查看原因与临界线'
-  return summary.value.nextLook
+  return '点开基金查看加仓门槛和减仓条件'
 })
 </script>
 
@@ -93,14 +101,19 @@ const timing = computed(() => {
     <h1>{{ summary.headline }}</h1>
     <p class="next-look">{{ summary.nextLook }}</p>
 
-    <div class="totals">
+    <div v-if="summary.onlyReference" class="totals">
+      <div><b>{{ summary.watchBuy }}</b> 只<span>关注加仓</span></div>
+      <div><b>{{ rows.length - summary.watchBuy - summary.watchSell }}</b> 只<span>暂不操作</span></div>
+      <div><b>{{ summary.watchSell }}</b> 只<span>关注减仓</span></div>
+    </div>
+    <div v-else class="totals">
       <div>
         <b :class="{ mint: summary.buyCount }">{{ summary.buyCount }}</b> 只
         <span>加仓 · {{ cashPool > 0 ? money(summary.totalBuyAmt) : '暂无预算' }}</span>
       </div>
       <div>
-        <b>{{ summary.holdCount + summary.pendingCount }}</b> 只
-        <span>不动{{ summary.pendingCount ? `（含${summary.pendingCount}只待定）` : '' }}</span>
+        <b>{{ summary.holdCount }}</b> 只
+        <span>不动{{ summary.referenceCount ? ` · 另有${summary.referenceCount}只仅参考` : '' }}</span>
       </div>
       <div>
         <b :class="{ peach: summary.sellCount }">{{ summary.sellCount }}</b> 只

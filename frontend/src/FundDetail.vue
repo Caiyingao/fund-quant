@@ -44,10 +44,12 @@ const simAddResult = computed(() => {
 })
 
 const timingLabel = computed(() => {
-  if (props.row.isLiveDecision && snapshot.value?.asOf) {
+  if (snapshot.value?.live && snapshot.value.asOf) {
     return `行情 ${snapshot.value.asOf.slice(11, 19)} · 有效至 ${snapshot.value.expires?.slice(11, 19)}`
   }
-  if (props.market.status === '已收盘') return '已过 15:00 · 明天 14:45 看尾盘估算'
+  if (fund.value.latest === props.market.day) return '正式净值已更新'
+  if (props.market.status === '已收盘') return '已过 15:00 · 等待正式净值'
+  if (snapshot.value?.reference) return '上次估算仅供查看，不用于操作'
   if (props.market.status === '休市') return '今日休市 · 下个交易日 14:45 看尾盘'
   return props.expired ? '历史行情仅供复盘' : '等待有效行情'
 })
@@ -142,7 +144,7 @@ const chartMetrics = computed(() => {
 
   const todayUse = r.verdict === 'buy' ? '本次模型建议加仓 ' + money(r.allocation.suggestedAmount) + '，仅在当前快照有效期内参考。'
     : r.verdict === 'sell' ? '本次模型建议减仓 ' + r.sellSharesNow.toFixed(2) + ' 份，请先核对支付宝实际费用。'
-    : r.plainHint
+    : r.guide?.hint ?? r.plainHint
   return { items, todayUse }
 })
 
@@ -179,29 +181,33 @@ const chartKeys = computed(() => {
       </div>
 
       <!-- Direct Action Card: 1-second answer -->
-      <section class="decision-card" :class="'vcard-' + row.verdict">
+      <section class="decision-card" :class="row.guide ? 'vcard-hold' : 'vcard-' + row.verdict">
         <div class="decision-top">
           <span class="decision-kicker">
             <TrendingUp v-if="row.verdict === 'buy'" :size="16" />
             <ShieldAlert v-else-if="row.verdict === 'sell'" :size="16" />
             <HelpCircle v-else-if="row.verdict === 'pending'" :size="16" />
             <PauseCircle v-else :size="16" />
-            今天怎么干 · {{ row.sourceTag }}
+            {{ row.guide ? '持仓参考 · ' + fund.latest : '今日操作 · ' + row.sourceTag }}
           </span>
           <span class="decision-time">{{ timingLabel }}</span>
         </div>
 
         <div class="decision-main">
-          <strong class="decision-title">{{ row.verdictLabel }}</strong>
-          <span class="sub-state">{{ row.action }}</span>
+          <strong class="decision-title">{{ row.guide?.label ?? row.verdictLabel }}</strong>
+          <span v-if="!row.guide" class="sub-state">{{ row.action }}</span>
           <span class="live-move" :class="row.changePct > 0 ? 'up' : row.changePct < 0 ? 'down' : ''">
             {{ row.changeLabel }} {{ pct(row.changePct) }}
-            <small v-if="row.estMove !== null && snapshot?.band">（±{{ snapshot.band.toFixed(2) }}%）</small>
+            <small v-if="snapshot?.live && snapshot.band">（±{{ snapshot.band.toFixed(2) }}%）</small>
           </span>
         </div>
 
-        <p class="decision-reason">{{ row.plainHint }}</p>
-        <p class="decision-detail">{{ row.reason }}</p>
+        <p class="decision-reason">{{ row.guide?.hint ?? row.plainHint }}</p>
+        <p v-if="row.guide?.previous" class="decision-detail">{{ row.guide.previous }}（仅供复盘）</p>
+        <p v-if="!row.guide && row.reason !== row.plainHint" class="decision-detail">{{ row.reason }}</p>
+        <p v-if="market.status === '已收盘' && snapshot?.sectorClose?.at.startsWith(market.day)" class="decision-detail">
+          参考 ETF {{ snapshot.sectorClose.symbol.slice(2) }} 收盘 {{ pct(snapshot.sectorClose.move) }}，基金涨跌以正式净值为准。
+        </p>
 
         <!-- Action-specific execution strip -->
         <div v-if="row.verdict === 'buy'" class="exec-strip">

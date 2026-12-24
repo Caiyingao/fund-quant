@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, useTemplateRef } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue'
 import { ArrowDown, BookOpen, RefreshCw, SlidersHorizontal, LayoutDashboard, X } from '@lucide/vue'
 import { useReport } from './report'
-import { usePortfolio } from './portfolio'
+import { usePortfolio, VERIFY_MS } from './portfolio'
 import { buildAllDecisions, market } from './conditions'
 import PulsePanel from './PulsePanel.vue'
 import FundList from './FundList.vue'
@@ -13,11 +13,18 @@ import { observe } from './portfolioRisk'
 const ResearchPage = defineAsyncComponent(() => import('./ResearchPage.vue'))
 
 const { data, now, current, select, expired, loading, error, refresh } = useReport()
-const { remote, version, reading, saving, readError, saveError, checkedAt, authorized, authorize, sync, save } = usePortfolio()
-const holdings = computed(() => remote.value ?? data.value?.portfolio)
-const overview = computed(() => market(data.value?.pulse, now.value, error.value || !remote.value || !!readError.value))
+const { remote, version, reading, saving, readError, saveError, checkedAt, verifiedAt, authorized, authorize, sync, save } = usePortfolio()
+const publishedAt = computed(() => Date.parse(data.value?.generated ?? '') || 0)
+const holdings = computed(() => remote.value && verifiedAt.value >= publishedAt.value ? remote.value : data.value?.portfolio)
+const bookStatus = computed(() => {
+  if (readError.value) return readError.value.includes('受限') ? '持仓读取受限' : '持仓核对失败'
+  if (reading.value || saving.value) return '正在核对持仓'
+  if (!remote.value || verifiedAt.value < publishedAt.value || now.value - verifiedAt.value >= VERIFY_MS) return '持仓未核实'
+  return ''
+})
+const overview = computed(() => market(data.value?.pulse, now.value, error.value, bookStatus.value))
 const rows = computed(() => data.value && holdings.value
-  ? buildAllDecisions(data.value.funds, overview.value, holdings.value)
+  ? buildAllDecisions(data.value.funds, overview.value, holdings.value, data.value.review)
   : [])
 const chosen = computed(() => rows.value.find(row => row.fund.code === current.value?.code) ?? rows.value[0])
 const guide = useTemplateRef<HTMLDialogElement>('guide')
@@ -29,8 +36,8 @@ const route = (): Page => window.location.hash === '#holdings' ? 'holdings'
 const page = ref<Page>(route())
 const observation = computed(() => {
   const report = data.value
-  const book = remote.value
-  if (!report || !book || readError.value || error.value) return null
+  const book = holdings.value
+  if (!report || !book || error.value) return null
   const amounts = report.funds.map(f => book.funds[f.code].lots.reduce((s, l) => s + l.shares, 0) * f.series.at(-1)![1])
   return observe(report.funds, report.pulse?.funds ?? [], amounts)
 })
@@ -91,14 +98,23 @@ async function refreshReport() {
   const previous = data.value?.pulse?.generated ?? data.value?.generated
   refreshMessage.value = '正在刷新…'
   const previousVersion = version.value
-  await Promise.all([refresh(), sync()])
+  await Promise.all([refresh(), sync(true)])
   const latest = data.value?.pulse?.generated ?? data.value?.generated
-  refreshMessage.value = error.value || readError.value ? '刷新失败，请重试'
+  refreshMessage.value = error.value ? '报告刷新失败' : readError.value ? '已读取报告，持仓未核实'
     : previousVersion !== version.value ? '持仓已更新' : latest === previous ? '已是最新' : '报告已更新'
   hideMessage = window.setTimeout(() => { refreshMessage.value = '' }, 1600)
 }
 
+// The published book is a read-only fallback. Only a verified Contents response enables trading hints.
+let checkTimer: number
+function checkBook() {
+  if (document.hidden || !data.value) return
+  if (page.value === 'holdings' || overview.value.hasActive || readError.value) void sync(false, publishedAt.value)
+}
+watch([page, publishedAt, () => overview.value.hasActive], checkBook)
 onMounted(() => {
+  checkTimer = window.setInterval(checkBook, 15_000)
+  document.addEventListener('visibilitychange', checkBook)
   window.addEventListener('hashchange', onHashChange)
   window.addEventListener('touchstart', startPull, { passive: true })
   window.addEventListener('touchend', endPull)
@@ -106,6 +122,8 @@ onMounted(() => {
 })
 onUnmounted(() => {
   cancelPull()
+  window.clearInterval(checkTimer)
+  document.removeEventListener('visibilitychange', checkBook)
   clearTimeout(hideMessage)
   window.removeEventListener('hashchange', onHashChange)
   window.removeEventListener('touchstart', startPull)
@@ -173,15 +191,18 @@ function choose(code: string) {
   <main class="wrap">
     <p v-if="error" role="alert" class="alert">刷新失败，暂停盘中信号。当前数据仅供复盘，请重新刷新。</p>
 
-    <p v-if="readError" role="alert" class="alert">{{ readError }}</p>
-    <p v-else-if="!remote && data" role="status" class="wait">正在核对 GitHub 最新持仓…</p>
+    <p v-if="readError" role="alert" class="sync-note warning">{{ readError }}</p>
+    <p v-else-if="reading && data" role="status" class="sync-note">正在核对 GitHub 最新持仓…</p>
+    <p v-if="data && bookStatus && !reading && page !== 'holdings'" class="sync-note">
+      {{ holdings === remote ? '上次核对持仓 · ' + checkedAt : '发布时持仓 · ' + data.generated.slice(5, 16).replace('T', ' ') }}{{ readError ? '' : '，下拉可同步' }}
+    </p>
     <HoldingsPage
       v-if="data && holdings && page === 'holdings'"
       :funds="data.funds"
       :rows="rows"
       :portfolio="holdings"
       :save="save"
-      :version="version"
+      :version="holdings === remote ? version : ''"
       :reading="reading"
       :saving="saving"
       :authorized="authorized"
@@ -221,7 +242,7 @@ function choose(code: string) {
 
     <p v-else-if="!error" class="wait">正在读取五只基金的最新净值与持仓建议…</p>
     <footer>
-      <span v-if="data">行情 {{ (data.pulse?.generated ?? data.generated).slice(0, 16).replace('T', ' ') }} 更新<span v-if="checkedAt && !readError"> · 持仓 {{ checkedAt }} 核对</span></span>
+      <span v-if="data">行情 {{ (data.pulse?.generated ?? data.generated).slice(0, 16).replace('T', ' ') }} 更新<span v-if="checkedAt && !bookStatus"> · 持仓 {{ checkedAt }} 核对</span></span>
       <a href="https://github.com/Caiyingao/fund-quant">FundQuant · xalpha {{ data?.engine }} · experimental ↗</a>
     </footer>
   </main>
@@ -229,7 +250,7 @@ function choose(code: string) {
   <dialog ref="guide">
     <button class="icon close" aria-label="关闭" @click="guide?.close()"><X :size="18" /></button>
     <h2>今日买卖规则说明</h2>
-    <p>持仓直接从 GitHub 读取。市值按确认份额和最新正式净值计算，盘中估算单独展示。随机定投或减仓后在「持仓编辑」登记，确认份额后入账。下拉刷新可同步最新持仓和行情。</p>
+    <p>优先显示发布时的持仓快照。收到有效估算、进入编辑页或下拉刷新时，核对 GitHub 最新持仓。市值按确认份额和最新正式净值计算，盘中估算单独展示。随机定投或减仓后在「持仓编辑」登记，确认份额后入账。下拉刷新可同步持仓和已发布的行情，不会触发重新计算。</p>
 
     <h3>一、三态滞回风控（绝不带亏卖出 + 利润保护）</h3>
     <ol>
@@ -239,7 +260,7 @@ function choose(code: string) {
     </ol>
 
     <h3>二、盘中前十大重仓（含港股）+ ETF 融合估算与 40 日验证</h3>
-    <p>北京时间 10:30、13:47、14:45 采样行情。2 只指数基金用单跟踪 ETF 60 日岭回归；3 只主动混合基金自动拉取最新季报前十大重仓股（含广发持有的港股）与 7 只科技宽基 ETF 做指数衰减加权融合回归，误差显著降低；同时监测近 15 日与前期残差，识别疑似调仓漂移。</p>
+    <p>计划按北京时间 09:45、10:30、11:15、13:10、13:47、14:45 采样，实际时间看各基金标记。15:15 尝试核对参考 ETF 收盘行情。2 只指数基金用单跟踪 ETF 60 日岭回归；3 只主动混合基金自动拉取最新季报前十大重仓股（含广发持有的港股）与 7 只科技宽基 ETF 做指数衰减加权融合回归。同时监测近 15 日与前期残差，识别疑似调仓漂移。</p>
     <p>采用<strong>近 40 个交易日</strong>逐日样本外验证（同时监控近 20 日防近期失真），取误差第 90 百分位作为扰动带。当估算涨跌在误差带上下扰动会翻转结论时，显示<strong>临界核对</strong>，可直接对照页面算出的「今日企稳/转强临界线」判断。</p>
 
     <h3>三、MA100 / MA250 长期位置参考</h3>
@@ -270,4 +291,6 @@ function choose(code: string) {
   pointer-events: none;
 }
 .pull-notice .ready { transform: rotate(180deg); }
+.sync-note { margin: 7px 2px; font-size: 12px; line-height: 1.5; color: var(--soft); }
+.sync-note.warning { background: #fff4df; color: #80511a; padding: 9px 12px; border-radius: 10px; }
 </style>

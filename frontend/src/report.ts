@@ -146,6 +146,9 @@ export interface RiskLayers {
 }
 
 export interface Snapshot {
+  lastAdvice?: { at: string; verdict: 'hold' | 'buy' | 'sell' }
+  lastEstimate?: { asOf: string; move: number; latest: string }
+  sectorClose?: { symbol: string; move: number; at: string }
   risk?: RiskLayers
   code: string
   name: string
@@ -211,6 +214,13 @@ export const last = (f: Fund) => f.series[f.series.length - 1]
 
 const cnTime = (time: number) => new Date(time + 8 * 3600000).toISOString().slice(0, 16)
 
+export function reportInterval(time: number) {
+  const clock = cnTime(time).slice(11)
+  if (clock >= '14:45' && clock < '15:00') return 30_000
+  if ((clock >= '09:30' && clock < '11:30') || (clock >= '13:00' && clock < '15:30')) return 60_000
+  return 5 * 60_000
+}
+
 export function useReport() {
   const data = shallowRef<Report>()
   const code = shallowRef(localStorage.getItem('fundquant-code') || '')
@@ -230,6 +240,7 @@ export function useReport() {
 
   async function refresh() {
     if (loading.value) return
+    lastPoll = Date.now()
     loading.value = true
     try {
       const res = await fetch('./report.json?t=' + Math.floor(Date.now() / 30000), {
@@ -244,6 +255,9 @@ export function useReport() {
       if (pulse && (pulse.base !== content.generated || pulse.funds.length !== 5 ||
         pulse.funds.some((f, i) => f.code !== content.funds[i]?.code || !Array.isArray(f.history)))) {
         throw new Error('盘中数据版本不一致')
+      }
+      if (data.value && (content.pulse?.generated ?? content.generated) < (data.value.pulse?.generated ?? data.value.generated)) {
+        throw new Error('报告时间倒退')
       }
       data.value = content
       error.value = false
@@ -261,12 +275,9 @@ export function useReport() {
 
   function poll() {
     now.value = Date.now()
-    const t = cnTime(now.value).slice(11)
-    const interval = t >= '14:45' && t < '15:00' ? 30000 : 300000
-    if (now.value - lastPoll >= interval) {
-      lastPoll = now.value
-      refresh()
-    }
+    if (document.hidden) return
+    const interval = error.value ? 30_000 : reportInterval(now.value)
+    if (now.value - lastPoll >= interval || reportInterval(lastPoll) > interval) void refresh()
   }
 
   onMounted(() => {

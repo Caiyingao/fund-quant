@@ -123,16 +123,52 @@ function remind() {
   console.log(JSON.stringify(result))
 }
 
+// Keep a dated verdict separately from the intraday price. Neither can authorize a trade.
+export function rememberEstimates(report, previous, now = Date.parse(report.pulse.generated)) {
+  const { pulse, funds } = report
+  const clock = market(pulse, now, false)
+  const decisions = clock.hasActive ? buildAllDecisions(funds, clock, parsePortfolio(report.portfolio)) : []
+  const saved = {}
+  for (const fund of funds) {
+    const row = pulse.funds.find(r => r.code === fund.code)
+    if (!row) continue
+    delete row.lastAdvice
+    delete row.lastEstimate
+    const old = previous?.[fund.code]
+    const decision = decisions.find(r => r.fund.code === fund.code && r.isLiveDecision)
+    const prior = old?.advice
+    if (decision && decision.verdict !== 'pending') {
+      row.lastAdvice = { at: pulse.generated, verdict: decision.verdict }
+    } else if (typeof prior?.at === 'string' && prior.at.startsWith(pulse.day) &&
+        Date.parse(prior.at) <= now && ['hold', 'buy', 'sell'].includes(prior.verdict)) {
+      row.lastAdvice = prior
+    }
+    if (fund.forDay === pulse.day && row.latest === fund.latest) {
+      if (decision) row.lastEstimate = { asOf: row.asOf, move: row.estMove, latest: fund.latest }
+      else if (old?.latest === fund.latest && typeof old.asOf === 'string' &&
+          old.asOf.startsWith(pulse.day) && Date.parse(old.asOf) <= now && Number.isFinite(old.move)) {
+        row.lastEstimate = { asOf: old.asOf, move: old.move, latest: fund.latest }
+      }
+    }
+    if (row.lastEstimate || row.lastAdvice) saved[fund.code] = { ...row.lastEstimate, advice: row.lastAdvice }
+  }
+  return saved
+}
+
 function publish() {
   const path = new URL('../frontend/public/report.json', import.meta.url)
   const report = JSON.parse(readFileSync(path, 'utf8'))
   const cache = join(process.env.RUNNER_TEMP, 'fund-quant-review.json')
-  let history = []
-  if (existsSync(cache)) history = JSON.parse(readFileSync(cache, 'utf8'))
-  else {
-    try { history = fetchJson(site).review?.records ?? [] }
-    catch { console.warn('::warning::Cannot recover previous review history from Pages') }
+  const estimates = join(process.env.RUNNER_TEMP, 'fund-quant-estimates.json')
+  let older
+  if (!existsSync(cache) || !existsSync(estimates)) {
+    try { older = fetchJson(site) }
+    catch { console.warn('::warning::Cannot recover previous records from Pages') }
   }
+  const history = existsSync(cache) ? JSON.parse(readFileSync(cache, 'utf8')) : older?.review?.records ?? []
+  const previous = existsSync(estimates) ? JSON.parse(readFileSync(estimates, 'utf8'))
+    : Object.fromEntries((older?.pulse?.funds ?? []).map(f => [f.code, { ...f.lastEstimate, advice: f.lastAdvice }]))
+  writeFileSync(estimates, JSON.stringify(rememberEstimates(report, previous, Date.now())))
   report.review = reconcile(report, history, Date.now())
   writeFileSync(cache, JSON.stringify(report.review.records))
   writeFileSync(path, JSON.stringify(report))

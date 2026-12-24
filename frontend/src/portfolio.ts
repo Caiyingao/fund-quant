@@ -1,4 +1,4 @@
-import { computed, onMounted, onUnmounted, shallowRef } from 'vue'
+import { computed, onMounted, shallowRef } from 'vue'
 import type { EpisodeState, Fund, HoldingData, HoldingLot, PoolDraw } from './report'
 
 export const TRACKING_START = '2026-12-23'
@@ -283,6 +283,25 @@ function apiError(status: number) {
   return 'GitHub 请求失败（' + status + '）'
 }
 
+const LIMIT_KEY = 'fundquant.Caiyingao.fund-quant.retry'
+export const VERIFY_MS = 5 * 60_000
+
+function readCooldown() {
+  try {
+    const until = Number(localStorage.getItem(LIMIT_KEY))
+    return Number.isFinite(new Date(until).getTime()) ? until : 0
+  } catch { return 0 }
+}
+
+export function retryTime(headers: Headers, now: number, backoff: number) {
+  const retry = headers.get('retry-after')
+  const wait = retry && /^\d+$/.test(retry) ? now + Number(retry) * 1000 : Date.parse(retry ?? '')
+  const reset = headers.get('x-ratelimit-remaining') === '0'
+    ? Number(headers.get('x-ratelimit-reset')) * 1000 : 0
+  const earliest = Math.max(Number.isFinite(wait) ? wait : 0, reset || 0)
+  return earliest > now ? earliest + 1000 : now + backoff
+}
+
 export function usePortfolio() {
   const remote = shallowRef<HoldingsFile | null>(null)
   const version = shallowRef('')
@@ -292,7 +311,16 @@ export function usePortfolio() {
   const saveError = shallowRef('')
   const token = shallowRef('')
   const authorized = computed(() => !!token.value)
-  const checkedAt = shallowRef('')
+  const verifiedAt = shallowRef(0)
+  const checkedAt = computed(() => verifiedAt.value ? new Date(verifiedAt.value + 28800000).toISOString().slice(11, 19) : '')
+  let cooldown = readCooldown()
+  let backoff = 60_000
+  let nextRead = 0
+
+  function limitNotice() {
+    const when = new Date(cooldown + 28800000).toISOString().slice(11, 19)
+    return 'GitHub 持仓读取受限，' + when + ' 后可重试。持仓仅供参考，暂停交易提示与保存。'
+  }
 
   function authorize(value: string) {
     const key = value.trim()
@@ -312,13 +340,29 @@ export function usePortfolio() {
     return true
   }
 
-  async function sync() {
-    if (saving.value || reading.value) return
+  async function sync(manual = false, generated = 0) {
+    const now = Date.now()
+    if (saving.value || reading.value || now < nextRead) return
+    if (!manual && !readError.value && verifiedAt.value >= generated && now - verifiedAt.value < VERIFY_MS) return
+    cooldown = Math.max(cooldown, readCooldown())
+    if (now < cooldown) {
+      readError.value = limitNotice()
+      return
+    }
     reading.value = true
+    nextRead = now + 30_000
     try {
-      const response = await fetch(CONTENTS + '?ref=main&t=' + Date.now(), {
-        cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(10000),
+      // A stable URL permits HTTP revalidation. The write token never accompanies a read.
+      const response = await fetch(CONTENTS + '?ref=main', {
+        cache: 'no-cache', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(10000),
       })
+      if (response.status === 403 || response.status === 429) {
+        cooldown = retryTime(response.headers, Date.now(), backoff)
+        backoff = Math.min(15 * 60_000, backoff * 2)
+        try { localStorage.setItem(LIMIT_KEY, String(cooldown)) } catch { /* In-memory delay still applies. */ }
+        readError.value = limitNotice()
+        return
+      }
       if (!response.ok) throw new Error(apiError(response.status))
       const file = await response.json()
       if (file.encoding !== 'base64' || !file.sha || typeof file.content !== 'string') throw new Error()
@@ -328,10 +372,12 @@ export function usePortfolio() {
         version.value = file.sha
         saveError.value = ''
       }
-      checkedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+      verifiedAt.value = Date.now()
       readError.value = ''
+      backoff = 60_000
     } catch {
-      readError.value = '未能核实 GitHub 最新持仓。暂时展示上次记录，暂停操作建议，请下拉重试。'
+      nextRead = Date.now() + 60_000
+      readError.value = '持仓核对失败，暂用上次记录。暂停交易提示与保存，稍后自动重试。'
     } finally {
       reading.value = false
     }
@@ -339,6 +385,10 @@ export function usePortfolio() {
 
   async function save(payload: HoldingsFile, baseVersion: string): Promise<boolean> {
     if (saving.value) return false
+    if (Date.now() - verifiedAt.value >= VERIFY_MS) {
+      saveError.value = '持仓核对已过期，请先下拉刷新。'
+      return false
+    }
     if (!authorized.value || !baseVersion || version.value !== baseVersion || readError.value || reading.value) {
       saveError.value = '暂时无法提交，请检查授权并刷新持仓。'
       return false
@@ -365,7 +415,7 @@ export function usePortfolio() {
       if (!result.content?.sha) throw new Error()
       version.value = result.content.sha
       remote.value = payload
-      checkedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+      verifiedAt.value = Date.now()
       return true
     } catch {
       readError.value = '未收到保存确认，请先下拉刷新核对 GitHub，避免重复记账。'
@@ -375,19 +425,8 @@ export function usePortfolio() {
     }
   }
 
-  let timer: number
-  function syncVisible() {
-    if (!document.hidden) void sync()
-  }
   onMounted(() => {
     try { token.value = sessionStorage.getItem(TOKEN_KEY) ?? '' } catch { token.value = '' }
-    void sync()
-    timer = window.setInterval(syncVisible, 5 * 60_000)
-    document.addEventListener('visibilitychange', syncVisible)
   })
-  onUnmounted(() => {
-    clearInterval(timer)
-    document.removeEventListener('visibilitychange', syncVisible)
-  })
-  return { remote, version, readError, saveError, reading, saving, checkedAt, authorized, authorize, save, sync }
+  return { remote, version, readError, saveError, reading, saving, checkedAt, verifiedAt, authorized, authorize, save, sync }
 }

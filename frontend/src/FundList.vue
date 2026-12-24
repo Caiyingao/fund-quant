@@ -11,7 +11,7 @@ defineEmits<{ select: [code: string] }>()
   <section class="list" aria-label="五只基金今日操作列表">
     <div class="line head">
       <span>基金 / 持仓与原因</span>
-      <span>今日操作</span>
+      <span>{{ rows.every(r => r.guide) ? '持仓建议' : '今日操作' }}</span>
     </div>
     <button
       v-for="row in rows"
@@ -38,12 +38,13 @@ defineEmits<{ select: [code: string] }>()
           </template>
           <template v-else>{{ row.holdingLabel }}</template>
         </span>
-        <span class="plain-hint">{{ row.plainHint }}</span>
+        <span class="plain-hint">{{ row.guide?.hint ?? row.plainHint }}</span>
+        <span v-if="row.guide?.previous" class="plain-hint history">{{ row.guide.previous }}（仅复盘）</span>
       </span>
 
       <span class="action-col">
-        <span class="badge" :class="'v-' + row.verdict">{{ row.verdictLabel }}</span>
-        <small class="src">{{ row.sourceTag }}</small>
+        <span class="badge" :class="row.guide ? 'v-hold' : 'v-' + row.verdict">{{ row.guide?.label ?? row.verdictLabel }}</span>
+        <small class="src">{{ row.guide && !row.isLiveDecision ? '净值参考' : row.sourceTag }}</small>
       </span>
       <ChevronRight :size="15" class="arrow" />
     </button>
@@ -127,6 +128,7 @@ defineEmits<{ select: [code: string] }>()
   color: #6b7f77;
   line-height: 1.4;
 }
+.history { color: #586a81; }
 .action-col {
   display: grid;
   justify-items: end;
@@ -166,7 +168,7 @@ defineEmits<{ select: [code: string] }>()
   .identity strong { font-size: 13.5px; }
   .est-chip { font-size: 10.5px; padding: 1px 5px; }
   .holding-line { font-size: 11.5px; margin-top: 2px; }
-  .plain-hint { font-size: 11px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .plain-hint { font-size: 11px; margin-top: 2px; white-space: normal; }
   .badge { font-size: 11.5px; padding: 4px 8px; }
   .src { font-size: 10.5px; }
   .tip { margin: 0 11px; padding: 9px 0 11px; font-size: 11px; line-height: 1.5; }
