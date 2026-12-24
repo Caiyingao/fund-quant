@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, shallowRef, useTemplateRef, watch } from 'vue'
-import { ChevronDown, ChevronRight, Wallet, X, Download, KeyRound } from '@lucide/vue'
+import { ChevronDown, ChevronRight, Wallet, X, KeyRound } from '@lucide/vue'
 import { last, money, pct, price, signedMoney, type Fund } from './report'
 import type { DecisionRow } from './conditions'
 import { beijingDay, validDay, calibrateLots, resolveUserHolding, TRACKING_START,
@@ -268,16 +268,6 @@ async function clearPosition() {
   }
 }
 
-function downloadBackup() {
-  if (!props.portfolio) return
-  const url = URL.createObjectURL(new Blob([JSON.stringify(props.portfolio, null, 2)], { type: 'application/json' }))
-  const link = document.createElement('a')
-  link.href = url
-  link.download = 'holdings.local-' + beijingDay() + '.json'
-  link.click()
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-}
-
 const rowMap = computed(() => Object.fromEntries(props.rows.map(r => [r.fund.code, r])))
 
 const selectedCode = shallowRef(props.funds[0]?.code)
@@ -450,9 +440,6 @@ function chooseMode(key: typeof modes[number]['key']) {
       </div>
       <p v-if="saveError" role="alert">{{ saveError }}</p>
       <p>令牌只发给 GitHub API，不写入仓库。请在可信设备上使用，离开时可手动清除。</p>
-      <div class="tools">
-        <button type="button" @click="downloadBackup"><Download :size="16"/>导出持仓备份</button>
-      </div>
     </dialog>
   </section>
 </template>
@@ -472,7 +459,7 @@ input[hidden] { display: none; }
   padding-bottom:env(safe-area-inset-bottom)
 }
 .editor-page :where(button, label, input, select, div, h2) {min-width:0}
-.editor-page button, .tools a {min-height:44px}
+.editor-page button {min-height:44px}
 .editor-page button:disabled {opacity:.52;cursor:wait}
 .overview,.feedback {grid-column:1/-1}
 .overview {display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
@@ -485,7 +472,7 @@ input[hidden] { display: none; }
   background:repeating-radial-gradient(ellipse 54% 119% at 125% -10%,transparent 0 9px,#bdecc519 10px,transparent 11px)
 }
 .summary-top,.connection,.pool label,.pool .amount-field,.primary,.secondary,.danger,
-.dialog-top,.auth-actions,.tools a,.tools button,.fund-title {display:flex;align-items:center;gap:7px}
+.dialog-top,.auth-actions,.fund-title {display:flex;align-items:center;gap:7px}
 .summary-top,.dialog-top {justify-content:space-between}
 h1 {font-size:14px;font-weight:500;color:#d3e9dd}
 .editor-page .connection {
@@ -567,9 +554,6 @@ dialog {padding:0 20px 18px;max-height:86dvh}
 .auth-actions {margin-top:10px;flex-wrap:wrap}
 .auth-actions .primary {flex:1 1 102px;font-size:14px;padding-inline:8px}
 .auth-actions button {padding-inline:11px}
-.tools {display:grid;border-top:1px solid var(--line);padding-top:9px}
-.tools button:first-child {flex-direction:row-reverse}
-.tools a,.tools button {justify-content:space-between;font-size:14px;font-weight:550;color:var(--teal)}
 @media(hover:hover){
   .primary:hover,.secondary:hover,.connection:hover {filter:brightness(.94)}
   .funds button:hover {background:#f0f8f3}

@@ -223,8 +223,6 @@ function choose(code: string) {
 
     <h3>三、MA100 / MA250 长期位置参考</h3>
     <p>参考支付宝均线定投思路，额外展示 100 日线与 250 日线（年线）偏离度用于判断大位置高低，但主买卖开关仍由 20/60 均线控制，避免高波动 C 类基金在长均线滞后下承受过大回撤。</p>
-
-    <a href="./report.json" download="fundquant.json">下载本期完整数据 JSON ↓</a>
   </dialog>
 </template>
 
