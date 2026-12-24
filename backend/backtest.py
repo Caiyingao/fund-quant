@@ -78,21 +78,24 @@ def replay_input(nav, quarters, prices, volumes, indexes):
         paths[code] = dict(series=series[40:], history=history_rows, prior=series[:40],
                            eligible=max(earliest, FIRST) if code == "024481" else earliest)
     navs = {code: {row[0]: row[2] for row in full} for code, (_, full) in nav.items()}
-    multipliers = {}
+    multipliers, multi = {}, {}
     for day in window[warmup:]:
         if day < paths["024481"]["eligible"]:
             continue
-        snapshot = reference(day, indexes, navs)
+        snapshot = reference(day, indexes, navs, dual=True)
+        expanded = reference(day, indexes, navs)
+        if expanded and len(expanded["matches"]) == len(FUNDS):
+            multi[day] = {code: x["multiple"] for code, x in expanded["matches"].items()}
         if snapshot and len(snapshot["matches"]) == len(FUNDS):
             multipliers[day] = {code: x["multiple"] for code, x in snapshot["matches"].items()}
     return dict(paths=paths, dates=window[warmup:], start=calendar[0],
-                middle=anniversary(end, 1), multipliers=multipliers)
+                middle=anniversary(end, 1), multipliers=multipliers, multi=multi)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("snapshot", type=Path, help="Local cache path outside the repository")
-    parser.add_argument("--indexes", type=Path, help="Optional offline two-index daily histories")
+    parser.add_argument("--indexes", type=Path, help="Optional offline five-index daily histories")
     parser.add_argument("--fetch-only", action="store_true")
     parser.add_argument("--summary", action="store_true", help="Also refresh the dated UI comparison")
     args = parser.parse_args()

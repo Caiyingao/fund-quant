@@ -56,11 +56,25 @@ assert live is None and item["signal"] == "暂停" and item["estMove"] is None a
 assert [multiplier(g) for g in (-31, -30, -20, -10, 10, 20, 21)] == [2, 1.5, 1.2, 1, 1, 0.7, 0.5]
 dates = opendate[opendate.index(day)-499:opendate.index(day)+1]
 fixtures = {s: {d: 1000 + i for i, d in enumerate(dates)} for s in INDEXES}
-navs = {"024481": fixtures["sz399006"]}
+fixtures["sh000688"] = {d: 1000 + i + (i % 3) for i, d in enumerate(dates)}
+navs = {code: fixtures["sh000688"] for code in ("024481", "020900", "017470")}
 sample = reference(day, fixtures, navs)
 assert sample["levels"]["sz399006"]["ma"] == 1249.5
+assert sample["matches"]["024481"]["symbol"] == "sh000688"
+assert sample["matches"]["020900"]["symbol"] == "csi931160"
+assert sample["matches"]["017470"]["symbol"] == "sh000685"
+assert sample["matches"]["017470"]["tracked"] and not sample["matches"]["024481"]["tracked"]
+assert set(sample["matches"]["024481"]["correlations"]) == {60, 120, 240}
+assert reference(day, fixtures, navs, dual=True)["matches"]["017470"]["symbol"] == "sz399006"
+short = dict(navs["024481"])
+del short[dates[-200]]
+assert set(reference(day, fixtures, {"024481": short})["matches"]["024481"]["correlations"]) == {60, 120}
+del short[dates[-121]]
+assert not reference(day, fixtures, {"024481": short})["matches"]
 fixtures["sz399006"]["2099-01-01"] = 999999
 assert reference(day, fixtures, navs) == sample
-del fixtures["sh000905"][dates[0]]
-assert reference(day, fixtures, navs) is None
+del fixtures["csi931160"][dates[0]]
+partial = reference(day, fixtures, navs)
+assert partial["missing"] == ["通信设备"] and set(partial["matches"]) == {"017470"}
+assert reference(day, {}, navs) is None
 print("Verified close-only marks, MA500 thresholds, required history and no look-ahead")

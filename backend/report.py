@@ -315,6 +315,9 @@ if __name__ == "__main__":
         start=FIRST,
         scope="portfolio",
         portfolio=portfolio_snapshot(funds),
+        # Consumed by intraday.py only. Keep the trading strategy's series unchanged.
+        benchmarkNavs={code: {r[0]: r[2] for r in full[-260:]}
+                       for code, (_, full) in zip(FUNDS, records)},
         funds=funds,
     )
     dest = ROOT / "frontend/public/report.json"

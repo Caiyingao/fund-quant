@@ -215,8 +215,8 @@ const chartKeys = computed(() => {
           参考 ETF {{ snapshot.sectorClose.symbol.slice(2) }} 收盘 {{ pct(snapshot.sectorClose.move) }}，基金涨跌以正式净值为准。
         </p>
 
-        <p v-if="ma500 && match" class="decision-detail">
-          {{ ma500.day.slice(5) }} 定投研究 · {{ ma500.levels[match.symbol].name }} 相对 MA500 {{ pct(ma500.levels[match.symbol].gap) }}，模拟 {{ match.multiple }} 倍。未计入操作建议。
+        <p v-if="ma500 && match?.correlations" class="decision-detail">
+          {{ ma500.day.slice(5) }} 定投研究 · {{ match.tracked ? '跟踪标的' : '动态匹配' }}「{{ ma500.levels[match.symbol].name }}」 相对 MA500 {{ pct(ma500.levels[match.symbol].gap) }}，模拟 {{ match.multiple }} 倍。未计入操作建议。
         </p>
         <details v-if="evidence" class="proof">
           <summary>判断置信度 · {{ evidence.level }} · 相似走势 {{ evidence.count }} 段</summary>

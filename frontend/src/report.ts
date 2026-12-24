@@ -213,7 +213,9 @@ export interface SignalReview {
 export interface Ma500 {
   day: string
   levels: Record<string, { name: string; close: number; ma: number; gap: number; multiple: number }>
-  matches: Record<string, { symbol: string; correlation: number; multiple: number }>
+  missing: string[]
+  matches: Record<string, { symbol: string; tracked: boolean; correlations: Record<number, number>
+    correlation: number; multiple: number }>
 }
 
 export interface Report {

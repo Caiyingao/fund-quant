@@ -6,7 +6,7 @@ import { brake, validation } from './adaptive.mjs'
 import assert from 'node:assert/strict'
 import { codes, compare, constantExposure, modes, rebalance, statistics, targets } from './strategies.mjs'
 
-const { paths, dates, start: boundary, middle, multipliers } = JSON.parse(readFileSync(0, 'utf8'))
+const { paths, dates, start: boundary, middle, multipliers, multi } = JSON.parse(readFileSync(0, 'utf8'))
 assert.deepEqual(Object.keys(paths).sort(), [...codes].sort(), '只允许五只指定基金')
 const cents = n => Math.round(n * 100) / 100
 const last = dates.length - 1
@@ -44,7 +44,7 @@ const model = fundsAt.map((funds, i) => {
   return weights
 })
 
-function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, reuse = false, interval = 5, invested = 8000, offset = 0, scale = 1, schedule, trace, staged = false } = {}) {
+function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, reuse = false, interval = 5, invested = 8000, offset = 0, scale = 1, schedule, trace, staged = false, factors = multipliers } = {}) {
   const dynamic = ['trend', 'vol', 'crowd', 'mix', 'monthly', 'defense', 'adaptive'].includes(mode)
   const cadence = mode === 'monthly' ? 20 : interval
   const curve = [], exposures = [], settlements = []
@@ -90,7 +90,7 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
     if (mode === 'fixedDca' || mode === 'indexDca') {
       if ((i - start) % 20) continue
       const amount = 10000 / Math.ceil((end - start) / 20) / codes.length
-      const planned = rows.map(r => amount * (mode === 'indexDca' ? multipliers[day][r.fund.code] : 1))
+      const planned = rows.map(r => amount * (mode === 'indexDca' ? factors[day][r.fund.code] : 1))
       const ratio = Math.min(1, portfolio.cashPool / planned.reduce((a, b) => a + b, 0))
       rows.forEach((r, j) => {
         const allowed = Math.floor(planned[j] * ratio * 100) / 100
@@ -155,7 +155,7 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
           row.tone = 'hold'
         }
       }
-      allocateDecisions(rows, portfolio, day, mode === 'blendDca' ? multipliers[day] : undefined)
+      allocateDecisions(rows, portfolio, day, mode === 'blendDca' ? factors[day] : undefined)
     }
     for (const r of rows) {
       const code = r.fund.code
@@ -251,11 +251,15 @@ result.comparison = compare(simulate, first, split, last, dates, nav)
 const dcaStart = dates.findIndex((d, i) => i >= first && multipliers[d])
 assert(dcaStart >= first && last - dcaStart >= 60, 'MA500 benchmark history insufficient')
 for (const d of dates.slice(dcaStart)) {
-  assert(codes.every(c => [0.5, 0.7, 1, 1.2, 1.5, 2].includes(multipliers[d]?.[c])), 'Missing MA500 session ' + d)
+  for (const factors of [multipliers, multi]) {
+    assert(codes.every(c => [0.5, 0.7, 1, 1.2, 1.5, 2].includes(factors[d]?.[c])), 'Missing MA500 session ' + d)
+  }
 }
 function dcaRun(start, end) {
-  const results = ['fixedDca', 'indexDca', 'base', 'blendDca'].map(mode => {
-    const { gain, drawdown, exposure, orders, sells, value } = simulate(mode, start, end)
+  const results = ['fixedDca', 'indexDca', 'multiDca', 'base', 'blendDca', 'multiBlend'].map(mode => {
+    const variant = { multiDca: 'indexDca', multiBlend: 'blendDca' }[mode]
+    const { gain, drawdown, exposure, orders, sells, value } = simulate(variant ?? mode, start, end, 0,
+      { factors: variant ? multi : multipliers })
     const spent = cents(orders.reduce((s, o) => s + (o.side === 'sell' ? 0 : o.amount), 0))
     assert(spent <= 10000.1 && orders.every(o => o.fill > o.day))
     return { mode, gain, drawdown, exposure, spent, sells, value }

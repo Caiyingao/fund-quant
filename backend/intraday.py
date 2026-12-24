@@ -39,6 +39,8 @@ def to_tencent_symbol(code):
 
 
 def to_eastmoney_secid(symbol):
+    if symbol == "csi931160":
+        return "2.931160"
     if symbol.startswith("hk"):
         return "116." + symbol[2:]
     if symbol.startswith("sh"):
@@ -109,7 +111,10 @@ def fetch_top10_quarters(fund_code, depth=4):
 
 
 def _parse_qq_bars(symbol, payload, volumes):
-    data = payload.get("data", {}).get(symbol, {})
+    quotes = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(quotes, dict) or not isinstance(quotes.get(symbol), dict):
+        raise ValueError("腾讯日线缺少代码")
+    data = quotes[symbol]
     bars = data.get("qfqday") or data.get("day") or []
     prices = {row[0]: float(row[2]) for row in bars if len(row) >= 3 and float(row[2]) > 0}
     if not prices or any(not math.isfinite(v) or v <= 0 for v in prices.values()):
@@ -158,7 +163,13 @@ def _history_eastmoney(symbol, client, limit, volumes):
         timeout=10,
     )
     r.raise_for_status()
-    klines = (r.json().get("data") or {}).get("klines") or []
+    payload = r.json()
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        raise ValueError("东财日线缺少数据")
+    if symbol == "csi931160" and (data.get("code") != "931160" or data.get("market") != 2):
+        raise ValueError("通信设备指数代码不符")
+    klines = data.get("klines") or []
     prices = {}
     volume = {}
     for line in klines:
@@ -176,7 +187,39 @@ def _history_eastmoney(symbol, client, limit, volumes):
     return prices
 
 
+def communication_history(extended):
+    limit = 1200 if extended else 600
+    prices = {}
+    try:
+        prices = _history_eastmoney("csi931160", requests, limit, None)
+        if len(prices) >= limit:
+            return prices
+    except (requests.RequestException, ValueError, TypeError, KeyError):
+        pass
+    # CSI publishes a dated series, sometimes one close behind the exchange.
+    today = datetime.now(TZ).date()
+    start = today - timedelta(days=limit * 2)
+    try:
+        response = requests.get("https://www.csindex.com.cn/csindex-home/perf/index-perf",
+                                params={"indexCode": "931160", "startDate": start.strftime("%Y%m%d"),
+                                        "endDate": today.strftime("%Y%m%d")},
+                                headers={**HEADERS, "Referer": "https://www.csindex.com.cn/"}, timeout=10)
+        response.raise_for_status()
+        for row in response.json()["data"]:
+            if row["indexCode"] != "931160":
+                continue
+            day = datetime.strptime(row["tradeDate"], "%Y%m%d").date().isoformat()
+            value = float(row["close"])
+            if math.isfinite(value) and value > 0 and day in opendate:
+                prices.setdefault(day, value)
+    except (requests.RequestException, KeyError, ValueError, TypeError):
+        print("通信设备指数备用行情未取得")
+    return prices
+
+
 def benchmark_history(symbol, extended=False):
+    if symbol == "csi931160":
+        return communication_history(extended)
     result = history(symbol, limit=600)
     if not extended or not result:
         return result
@@ -591,12 +634,12 @@ def publish():
     with ThreadPoolExecutor(max_workers=3) as pool:
         prices = dict(zip(all_symbols, pool.map(lambda sym: history(sym, volumes=volumes), all_symbols)))
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        indexes = dict(zip(INDEXES, pool.map(benchmark_history, INDEXES)))
+    # Repeated intraday refreshes reuse the reference from the same official NAV report.
     last = min(f["latest"] for f in funds)
-    report["ma500"] = reference(last, indexes, {
-        f["code"]: {row[0]: row[1] for row in f["series"]} for f in funds
-    })
+    if "benchmarkNavs" in report:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            indexes = dict(zip(INDEXES, pool.map(benchmark_history, INDEXES)))
+        report["ma500"] = reference(last, indexes, report.pop("benchmarkNavs"))
 
     models = {}
     for f in funds:
