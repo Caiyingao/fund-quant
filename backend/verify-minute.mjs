@@ -11,8 +11,15 @@ const { diagnostics, rolling, full, flat, early, late } = study
 const daily = JSON.parse(readFileSync(new URL('../frontend/src/research.json', import.meta.url)))
 assert.match(study.inputSha256, /^[a-f0-9]{64}$/)
 assert(study.pairedEnd <= study.end && study.pairedEnd >= study.start)
-if (study.end !== daily.full.end || study.pairedEnd !== study.end)
-  console.warn('::warning::日线、分钟、完整配对截止日',daily.full.end,study.end,study.pairedEnd)
+function requireCommonEnd(dailyEnd, minuteEnd, pairedEnd) {
+  assert(/^\d{4}-\d{2}-\d{2}$/.test(dailyEnd) && Number.isFinite(Date.parse(dailyEnd)) &&
+    new Date(dailyEnd).toISOString().slice(0,10) === dailyEnd &&
+    dailyEnd === minuteEnd && minuteEnd === pairedEnd,
+    `研究截止日不一致，禁止发布：日线 ${dailyEnd}，分钟 ${minuteEnd}，五基完整配对 ${pairedEnd}`)
+}
+requireCommonEnd(daily.full.end, study.end, study.pairedEnd)
+assert.throws(()=>requireCommonEnd(study.start, study.end, study.end), /禁止发布/)
+assert.throws(()=>requireCommonEnd(study.end, study.end, study.start), /禁止发布/)
 const times = ['14:00', '14:30', '14:40', '14:45', '14:50', '14:55']
 assert(diagnostics.etfDays >= study.days * 0.95 && study.days > 440)
 assert(diagnostics.closes >= diagnostics.etfDays*7 && diagnostics.maxCloseError <= 0.5)

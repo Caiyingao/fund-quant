@@ -130,7 +130,7 @@ export function instantPulse(report: Report, raw: string, now: number): Pulse | 
 }
 
 let nextRequest = 0
-export async function refreshPrices(report: Report): Promise<{ pulse?: Pulse; message: string }> {
+export async function refreshPrices(report: Report): Promise<{ pulse?: Pulse; message: string; attempted?: boolean }> {
   const now = Date.now(), at = cn(now).slice(11, 16), today = cn(now).slice(0, 10)
   if (at < '09:30' || !report.funds.some(f => f.forDay === today))
     return { message: '当前无可刷新盘中行情' }
@@ -153,11 +153,11 @@ export async function refreshPrices(report: Report): Promise<{ pulse?: Pulse; me
     if (!res.ok) throw new Error(String(res.status))
     const raw = new TextDecoder('gb18030').decode(await res.arrayBuffer())
     const pulse = instantPulse(report, raw, Date.now())
-    if (pulse) return { pulse, message: pulse.session === '已收盘' ? '已按收盘行情重算，仅供参考'
+    if (pulse) return { attempted: true, pulse, message: pulse.session === '已收盘' ? '已按收盘行情重算，仅供参考'
       : pulse.session === '午休' ? '午休，上午收盘行情仅供参考'
       : '已重算 ' + pulse.funds.filter(r => r.asOf).length + '/5 只 · ' + pulse.generated.slice(11, 19) }
-    return { message: '未取得更新行情，保留上次估算' }
+    return { attempted: true, message: '未取得更新行情，保留上次估算' }
   } catch {
-    return { message: '行情请求失败，保留上次估算' }
+    return { attempted: true, message: '行情请求失败，保留上次估算' }
   }
 }

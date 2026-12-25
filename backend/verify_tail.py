@@ -161,3 +161,13 @@ with TemporaryDirectory() as folder:
             status = update(cache, {'fixture':(None,'失败')},day)
     assert status[0]['alert']
     assert update(cache, {'fixture':(day,'成功')},day)[0]['failures'] == 0
+
+    from source_health import market_observations
+    mixed = market_observations({'test':{'a':day,'b':previous},'test翻页':{'a':previous}},day)
+    assert mixed['test'] == (previous, '覆盖不足') and mixed['test翻页'][1] == '成功'
+    assert market_observations({'test':{'a':day,'b':None}},day)['test'][1] == '覆盖不足'
+    assert market_observations({'test':{}},day) == {}
+    update(cache, {'fixture':(None,'失败')},day)
+    cached = update(cache, {'fixture':(day,'已缓存')},day)[0]
+    assert cached['failures'] == 1 and cached['success'] == day
+print('Verified partial feed failures, unrequested fallbacks, historical pages and cache isolation')

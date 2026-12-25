@@ -140,6 +140,8 @@ def external(day, spot, details=None):
                                 params=dict(reportName='RPTA_WEB_RZRQ_LSSH', columns='ALL',
                                             pageSize=40, sortColumns='DIM_DATE', sortTypes=-1), timeout=4)
         data = response.json()['result']['data']
+        if details is not None and data and max(r['DIM_DATE'][:10] for r in data) < day:
+            details['pendingMargin'] = True
         balances = {r['SCDM']: float(r['RZYE']) for r in data if r['DIM_DATE'][:10] == day}
         if all(0 < balances.get(k, 0) < 1e14 for k in ('001', '007')):
             margin = round((balances['001'] + balances['007']) / 1e8, 1)

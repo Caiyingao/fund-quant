@@ -321,8 +321,13 @@ function remind() {
   const referenceGroups = referenceRisk(report.ma500, rows, additions)
   const stress = historicalStress(rows, additions)
   const arena = report.review?.arena
+  let localSources = []
+  if (existsSync(join(dir,'source-health.json'))) {
+    try { localSources = Object.values(JSON.parse(readFileSync(join(dir,'source-health.json')))) }
+    catch { console.error('本机数据源历史不可读取') }
+  }
   const result = { outdated, trace: {reportSha, bookSha, pulseSha:digest(report.pulse), parameters:paramHash,
-      commit:report.review?.commit}, score:report.review?.score, sources:report.review?.sources,
+      commit:report.review?.commit}, score:report.review?.score, sources:[...(report.review?.sources ?? []),...localSources],
     competition: arena && {day:arena.day, forward:arena.forward, breadth:arena.breadth,
     gates:arena.forecasts.map(f=>({days:f.days,accepted:!!f.values}))}, monitoring: health(report.funds, report.review, report.pulse),
     executionReview: executionReview(report.funds, book).slice(0, 5), strategyVersion: report.strategyVersion ?? baseline, source, bookSource, referenceGroups, stress, cachedNavs: report.cachedNavs ?? [], tailQuality: report.review?.quality,

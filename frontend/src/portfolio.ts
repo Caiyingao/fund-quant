@@ -1,3 +1,4 @@
+import { recordBrowser } from './browserHealth'
 import rules from './params.json' with { type: 'json' }
 import { computed, onMounted, shallowRef } from 'vue'
 import type { EpisodeState, Fund, HoldingData, HoldingLot, PoolDraw } from './report'
@@ -365,6 +366,7 @@ export function usePortfolio() {
         cache: 'no-cache', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(10000),
       })
       if (response.status === 403 || response.status === 429) {
+        recordBrowser('GitHub 持仓读取', false)
         cooldown = retryTime(response.headers, Date.now(), backoff)
         backoff = Math.min(15 * 60_000, backoff * 2)
         try { localStorage.setItem(LIMIT_KEY, String(cooldown)) } catch { /* In-memory delay still applies. */ }
@@ -381,9 +383,11 @@ export function usePortfolio() {
         saveError.value = ''
       }
       verifiedAt.value = Date.now()
+      recordBrowser('GitHub 持仓读取', true)
       readError.value = ''
       backoff = 60_000
     } catch {
+      recordBrowser('GitHub 持仓读取', false)
       nextRead = Date.now() + 60_000
       readError.value = '持仓核对失败，暂用上次记录。暂停交易提示与保存，稍后自动重试。'
     } finally {
@@ -414,6 +418,7 @@ export function usePortfolio() {
         body: JSON.stringify({ branch: 'main', sha: baseVersion, message: 'Update confirmed portfolio and pending transactions', content: btoa(text) }),
       })
       if (!response.ok) {
+        recordBrowser('GitHub 持仓保存', false)
         if (response.status === 401) authorize('')
         saveError.value = apiError(response.status)
         if (response.status === 409 || response.status === 422) readError.value = '请刷新并核对 GitHub 最新持仓，未覆盖远端数据。'
@@ -421,11 +426,13 @@ export function usePortfolio() {
       }
       const result = await response.json()
       if (!result.content?.sha) throw new Error()
+      recordBrowser('GitHub 持仓保存', true)
       version.value = result.content.sha
       remote.value = payload
       verifiedAt.value = Date.now()
       return true
     } catch {
+      recordBrowser('GitHub 持仓保存', false)
       readError.value = '未收到保存确认，请先下拉刷新核对 GitHub，避免重复记账。'
       return false
     } finally {

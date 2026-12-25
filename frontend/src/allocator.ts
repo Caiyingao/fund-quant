@@ -1,3 +1,4 @@
+import rules from './params.json' with { type: 'json' }
 // Tasks 04 & 10: Five-fund causal budget allocators (Current Rank, Equal Weight,
 // Shrunk Risk Parity, Volatility Target, Minimum Marginal Risk Contribution)
 // and 6-plan Causal Opportunity Cost analysis.
@@ -17,9 +18,9 @@ export interface AllocatorMeta {
 }
 
 export const ALLOCATOR_METHODS: AllocatorMeta[] = [
-  { id: 'current_rank', label: '现行排序（正式）', shortLabel: '现行排序', description: '先按趋势转强/初步企稳分档，再按20日动量排序分配 20%/10%（高波减半）' },
+  { id: 'current_rank', label: '现行排序（正式）', shortLabel: '现行排序', description: `先按趋势转强/初步企稳分档，再按20日动量排序分配 ${rules.strongAllocPct}%/${rules.stableAllocPct}%（高波按 ${100*rules.highVolDiscount}% 计）` },
   { id: 'equal_weight', label: '合格等额（对照）', shortLabel: '合格等额', description: '仅在当日已通过企稳门控的合格基金间均分有效额度，受单基上限约束' },
-  { id: 'risk_parity', label: '风险平价（收缩协方差）', shortLabel: '风险平价', description: '综合 20/60/120 日相关性、Ledoit-Wolf 对角收缩与重仓重叠惩罚，按逆风险权重分配' },
+  { id: 'risk_parity', label: '风险平价（收缩协方差）', shortLabel: '风险平价', description: `综合 20/60/120 日相关性、Ledoit-Wolf 对角收缩与重仓重叠惩罚，按逆风险权重分配` },
   { id: 'vol_target', label: '波动率目标（22%年化）', shortLabel: '波动目标', description: '组合年化波动高于 22% 目标时按比例缩减当次总投入、增留现金缓冲' },
   { id: 'min_mrc', label: '最小边际风险贡献（MRC）', shortLabel: '边际风险', description: '优先分配给对现有持仓边际波动贡献（MRC）更低的合格基金，抑制同向扎堆' },
 ]
@@ -232,10 +233,10 @@ export function compareAllocators(
   const recorded = portfolio.cashPool ?? 0
   const cashPool = safeLimit > 0 ? Math.max(recorded, safeLimit - usedToday) : 0
   const startPool = cashPool + used20d
-  const rem20dAmt = Math.max(0, 0.50 * startPool - used20d)
+  const rem20dAmt = Math.max(0, rules.rolling20dCapPct / 100 * startPool - used20d)
   const committed = round2(usedToday + pendingBuys)
   const rawDailyRem = cashPool > 0
-    ? Math.max(0, Math.min(0.30 * (cashPool + usedToday) - usedToday, rem20dAmt) - pendingBuys)
+    ? Math.max(0, Math.min(rules.dailyCapPct / 100 * (cashPool + usedToday) - usedToday, rem20dAmt) - pendingBuys)
     : 0
   const effectiveDailyCeiling = safeLimit > 0
     ? Math.floor(Math.max(0, Math.min(rawDailyRem, safeLimit - committed)) * 100) / 100
@@ -255,7 +256,7 @@ export function compareAllocators(
     let skip = blocked
     if (!skip) {
       if (safeLimit <= 0) skip = '预算为零，全部保留现金'
-      else if (effectiveDailyCeiling < 10) skip = committed >= safeLimit ? '今日预算已被已用或待确认款占用' : '扣除保护限额后可用不足 10 元'
+      else if (effectiveDailyCeiling < rules.minOrderYuan) skip = committed >= safeLimit ? '今日预算已被已用或待确认款占用' : `扣除保护限额后可用不足 ${rules.minOrderYuan} 元`
       else if (!entry) skip = '缺少持仓记录'
       else if (entry.pending) skip = '先确认上一笔交易'
       else if (preview && r.fund.forDay < day) skip = '等待最近正式净值'
@@ -263,12 +264,12 @@ export function compareAllocators(
       else if (r.holding.shares <= 0) skip = '当前空仓，不参与补仓分配'
       else if (advice.tone === 'sell' || advice.tone === 'reduce') skip = '触发减仓观察，暂不加仓'
       else if (!advice.dcaTier) skip = (preview ? r.guide?.hint ?? advice.reason : r.plainHint) || '未达到加仓企稳条件'
-      else if (costShare >= 0.30) skip = `单只成本占比已达 ${round1(costShare * 100)}%（>=30%上限）`
+      else if (costShare >= rules.fundConcCapPct / 100) skip = `单只成本占比已达 ${round1(costShare * 100)}%（>=${rules.fundConcCapPct}%上限）`
     }
     const tier = skip ? null : advice.dcaTier
     // Per-fund base tier cap (never let one qualified fund swallow 100% of a multi-fund pool!)
-    let maxTierPct = tier === 'strong' ? 20.0 : tier === 'stable' ? 10.0 : 0.0
-    if (r.fund.volatility?.regime === '高波动') maxTierPct *= 0.5
+    let maxTierPct = tier === 'strong' ? rules.strongAllocPct : tier === 'stable' ? rules.stableAllocPct : 0.0
+    if (r.fund.volatility?.regime === '高波动') maxTierPct *= rules.highVolDiscount
     const maxFundTierYuan = Math.floor((cashPool * maxTierPct)) / 100
     return { row: r, index, skip, tier, maxTierPct, maxFundTierYuan }
   })
@@ -280,7 +281,7 @@ export function compareAllocators(
     const allocs = new Map<string, number>()
     codes.forEach(c => allocs.set(c, 0))
 
-    if (!blocked && safeLimit > 0 && effectiveDailyCeiling >= 10 && eligibleList.length > 0) {
+    if (!blocked && safeLimit > 0 && effectiveDailyCeiling >= rules.minOrderYuan && eligibleList.length > 0) {
       let methodCeiling = effectiveDailyCeiling
       if (meta.id === 'vol_target' && beforeRisk && beforeRisk.annVolPct > 22) {
         // Scale down incremental spend when portfolio annualized volatility exceeds 22% target
@@ -299,14 +300,14 @@ export function compareAllocators(
           return a.row.holding.breakevenPct - b.row.holding.breakevenPct
         })
         let remAmt = methodCeiling
-        let remPct = 30.0
+        let remPct = rules.dailyCapPct
         let runningCost = baseTotalCost
         for (const e of sorted) {
           const pctCap = Math.min(e.maxTierPct, remPct)
           let cand = Math.min((cashPool * pctCap) / 100, remAmt)
-          const maxConc = runningCost > 0 ? Math.max(0, (0.30 * runningCost - e.row.holding.cost) / 0.70) : cand
+          const maxConc = runningCost > 0 ? Math.max(0, (rules.fundConcCapPct / 100 * runningCost - e.row.holding.cost) / (1 - rules.fundConcCapPct / 100)) : cand
           cand = Math.floor(Math.min(cand, maxConc) * 100) / 100
-          if (cand < 10) continue
+          if (cand < rules.minOrderYuan) continue
           allocs.set(e.row.fund.code, cand)
           remAmt = Math.max(0, round2(remAmt - cand))
           remPct = Math.max(0, remPct - (cand / cashPool) * 100)
@@ -358,10 +359,10 @@ export function compareAllocators(
             const share = rawScores[idx] / activeScoreSum
             const desiredAdd = remPool * share
             const maxConc = runningCost > 0
-              ? Math.max(0, (0.30 * runningCost - (e.row.holding.cost + provisional[idx])) / 0.70)
-              : cashPool * 0.20
+              ? Math.max(0, (rules.fundConcCapPct / 100 * runningCost - (e.row.holding.cost + provisional[idx])) / (1 - rules.fundConcCapPct / 100))
+              : cashPool * (rules.strongAllocPct / 100)
             // Allow risk-parity/MRC to overweight low-risk/diversifying eligible funds up to 20% of cashPool (strong cap)
-            const hardFundCap = Math.min(Math.floor(cashPool * 20) / 100, Math.max(e.maxFundTierYuan, Math.floor(methodCeiling * 0.75 * 100) / 100))
+            const hardFundCap = Math.min(Math.floor(cashPool * rules.strongAllocPct) / 100, Math.max(e.maxFundTierYuan, Math.floor(methodCeiling * 0.75 * 100) / 100))
             const room = Math.max(0, Math.min(hardFundCap - provisional[idx], maxConc))
             const add = Math.floor(Math.min(desiredAdd, room, remPool) * 100) / 100
             if (add >= 0.01) {
@@ -375,7 +376,7 @@ export function compareAllocators(
           if (!progressed) break
         }
         eligibleList.forEach((e, idx) => {
-          if (provisional[idx] >= 10) allocs.set(e.row.fund.code, round2(provisional[idx]))
+          if (provisional[idx] >= rules.minOrderYuan) allocs.set(e.row.fund.code, round2(provisional[idx]))
         })
       }
     }
@@ -390,7 +391,7 @@ export function compareAllocators(
       const weightInSpendPct = totalAllocated > 0 ? round1((amount / totalAllocated) * 100) : 0
       const reason = amount > 0
         ? `${e.tier === 'strong' ? '趋势转强' : '初步企稳'} · 占本次投入 ${weightInSpendPct}%`
-        : e.skip || '受单基风险上限或 10 元最低额约束未分配，余款留现金'
+        : e.skip || `受单基风险上限或 ${rules.minOrderYuan} 元最低额约束未分配，余款留现金`
       return {
         code: e.row.fund.code,
         name: e.row.name,

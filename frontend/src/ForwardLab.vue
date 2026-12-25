@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { browserHealth } from './browserHealth'
 import { computed } from 'vue'
 import { shortNames } from './conditions'
 import { executionReview, health, walkForward } from './forward'
@@ -30,16 +31,18 @@ const latest = computed(() => props.review?.daily?.[0])
       </details>
       <p :class="{warn:review.score.dailyEnd !== review.score.minuteEnd}">日线研究截至 {{ review.score.dailyEnd }} · 分钟研究截至 {{ review.score.minuteEnd }} · 五基六时点齐全至 {{ review.score.pairedEnd ?? '待核实' }}{{ review.score.dailyEnd !== review.score.minuteEnd ? '，跨期结果不可直接比较' : '' }}</p>
     </template>
-    <p v-for="s in review?.sources?.filter(x=>x.alert)" class="warn" :key="s.name">{{ s.name }} 连续失败 {{ s.failures }} 次</p>
-    <details v-if="review?.sources?.length">
+    <p v-for="s in review?.sources?.filter(x=>x.alert)" class="warn" :key="s.name">{{ s.name }} 连续异常 {{ s.failures }} 次 · {{ s.status }}</p>
+    <p v-for="s in browserHealth.filter(x=>x.alert)" :key="s.name" class="warn">本机 {{ s.name }} 连续失败 {{ s.failures }} 次</p>
+    <details v-if="review && (review.sources?.length || browserHealth.length)">
       <summary>数据源状态与期指换月</summary>
-      <p v-for="s in review.sources" :key="s.name">{{ s.name }} · {{ s.status }} · 最近成功 {{ s.success ?? '—' }} · 连续失败 {{ s.failures }} 次</p>
+      <p v-for="s in review?.sources" :key="s.name">{{ s.name }} · {{ s.status }} · 数据日期 {{ s.latest ?? '—' }} · 最近成功 {{ s.success ?? '—' }} · 连续异常 {{ s.failures }} 次</p>
       <p v-for="(end, name) in review.score?.sourceDates" :key="name">离线 {{ name }} · 最近样本 {{ end ?? '—' }}</p>
       <template v-if="review.derivatives">
         <p>{{ review.derivatives.day }} · 沪深融资余额 {{ review.derivatives.margin ?? '—' }} 亿元</p>
         <p>主力 {{ review.derivatives.contract ?? '—' }} 基差 {{ review.derivatives.basis ?? '—' }}% · 近月 {{ review.derivatives.near ?? '—' }} 基差 {{ review.derivatives.nearBasis ?? '—' }}%</p>
         <p v-if="review.derivatives.roll" class="warn">主力合约发生切换，基差变化包含期限差异。</p>
       </template>
+      <p v-for="s in browserHealth" :key="s.name">本机 {{ s.name }} · 最近成功 {{ s.success ?? '—' }} · 连续失败 {{ s.failures }} 次</p>
     </details>
     <div class="overview">
       <strong>{{ latest?.day ?? '等待交易日' }} · {{ latest?.at ? latest.at + ' 冻结' : '未留存尾盘快照' }}</strong>

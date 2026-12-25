@@ -8,7 +8,7 @@ import { referenceRisk, historicalStress } from '../frontend/src/portfolioRisk.t
 import { rememberEstimates, tailQuality } from './audit.mjs'
 const { planBuys, parseBudget } = await import('../frontend/src/conditions.ts')
 const { reportInterval, trustedClock } = await import('../frontend/src/report.ts')
-import { usePortfolio, retryTime } from '../frontend/src/portfolio.ts'
+const { usePortfolio, retryTime } = await import('../frontend/src/portfolio.ts')
 
 const report = JSON.parse(readFileSync(new URL('../frontend/public/report.json', import.meta.url)))
 validateReport(structuredClone(report))
@@ -268,3 +268,11 @@ assert.deepEqual(quality, { end: trialDates[20], sessions: 20, complete: 2, byCu
   missing: 86, mae: 0.25, bias: -0.25, p90: 0.25, outside: 14 })
 assert.equal(tailQuality(cohort, [], trialDates.at(-1)).p90, null)
 console.log('Verified group concentration, budget impact, cutoff, missing days and signed errors')
+
+const { browserHealth, recordBrowser } = await import('../frontend/src/browserHealth.ts')
+for (let i=0; i<3; i++) recordBrowser('腾讯即时行情',false)
+assert.equal(browserHealth.value.find(r=>r.name==='腾讯即时行情').alert,true)
+recordBrowser('腾讯即时行情',true)
+assert.equal(browserHealth.value.find(r=>r.name==='腾讯即时行情').failures,0)
+assert.equal(browserHealth.value.find(r=>r.name==='腾讯即时行情').alert,false)
+assert.ok(browserHealth.value.find(r=>r.name==='腾讯即时行情').success)

@@ -1,3 +1,4 @@
+import { recordBrowser } from './browserHealth'
 import { refreshPrices, type QuoteModel } from './instant'
 import { FUND_CODES, parsePortfolio, type HoldingsFile } from './portfolio'
 import { computed, onMounted, onUnmounted, shallowRef } from 'vue'
@@ -397,6 +398,7 @@ export function useReport() {
       if (!res.ok) throw new Error(String(res.status))
       const content: Report = await res.json()
       validateReport(content, published)
+      recordBrowser('Pages 报告', true)
       const trusted = trustedClock(content.generated, res.headers.get('Date'))
       const initial = !published
       published = content
@@ -408,10 +410,12 @@ export function useReport() {
       if (!trusted) return '无法核准设备时间，行情仅供参考'
       if (manual || initial) {
         const result = await refreshPrices(view)
+        if (result.attempted) recordBrowser('腾讯即时行情', !!result.pulse)
         if (result.pulse) data.value = { ...view, pulse: result.pulse }
         return result.message
       }
     } catch {
+      recordBrowser('Pages 报告', false)
       error.value = true
     } finally {
       loading.value = false

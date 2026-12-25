@@ -41,11 +41,15 @@ def install():
 
 def sample():
     from intraday import local_tail, FUNDS, opendate
+    from source_health import update
     now = datetime.now(TZ)
     day, slot = now.date().isoformat(), now.strftime('%H:%M')
     if day not in opendate:
         print(day, '休市')
         return
+    def record(name, success, latest=None):
+        update(HOME/'source-health.json', {'Mac '+name:(latest, '成功' if success else '失败')}, day)
+
     def get(url):
         for attempt in range(2):
             try:
@@ -61,18 +65,22 @@ def sample():
         try:
             runs = get('https://api.github.com/repos/Caiyingao/fund-quant/actions/workflows/publish.yml/runs?per_page=1')
             latest = runs['workflow_runs'][0]
+            record('Actions', True, latest['created_at'][:10])
             print(latest['created_at'], latest['status'], latest['conclusion'])
         except (requests.RequestException, ValueError, KeyError, IndexError):
+            record('Actions', False)
             print('GitHub 状态不可用')
     fixture = HOME/'base.json'
     try:
         report = get('https://caiyingao.github.io/fund-quant/report.json')
         if [f['code'] for f in report['funds']] != list(FUNDS) or report['pulse']['base'] != report['generated']:
             raise ValueError('报告不匹配')
+        record('Pages', True, report['generated'][:10])
         temp = HOME/'base.tmp'
         temp.write_text(json.dumps(report))
         temp.replace(fixture)
     except (requests.RequestException, KeyError, ValueError):
+        record('Pages', False)
         if not fixture.exists() or not '14:45' <= slot < '15:00':
             raise
         report = json.loads(fixture.read_text())
@@ -85,6 +93,7 @@ def sample():
                  and r.get('asOf') and (r.get('expires') or '') > pulse['generated']
                  and day+'T14:45' <= r['asOf'] <= pulse['generated'] and r.get('estMove') is not None
                  and (datetime.fromisoformat(pulse['generated'])-datetime.fromisoformat(r['asOf'])).total_seconds() <= 180]
+        record('腾讯尾盘五基', len(valid)==5, day if valid else None)
         print('有效报价', len(valid))
         if len(valid)==5:
             tmp = HOME/'tail.tmp'

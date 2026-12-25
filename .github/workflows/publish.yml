@@ -75,6 +75,11 @@ jobs:
           if test -s "$cache" && jq -e --slurpfile baked "$study" '.full.end > $baked[0].full.end and (.full.results|length)==9 and (.timing|length)==9 and (.validation.folds|length)>0 and .dca.end==.full.end and .dca.attribution.strategy!=null and .lossStudy.full.end==.full.end and .deposits.full.end==.full.end and .validation.recovery.full.end==.full.end and .twoYears.full.end==.full.end and (.twoYears.coverage|length)==5 and (.twoYears.full.results|length)==9 and .governance.equalDcaGain!=null and .overfit!=null and .allocators!=null and .opportunityCost!=null and .extremeStress!=null and .regimeStudy!=null and .sentimentAblation!=null and .analogueStudy!=null' "$cache" > /dev/null; then
             cp "$cache" "$study"
           fi
+          minute=frontend/src/minute-study.json
+          # A candidate may be newer than the verified minute archive. Never mix vintages.
+          aligned() {
+            jq -e --slurpfile m "$minute" '.full.end == $m[0].end and .full.end == $m[0].pairedEnd' "$study" >/dev/null
+          }
           hour=$(TZ=Asia/Shanghai date +%H)
           latest=$(jq -r '[.funds[].latest]|min' frontend/public/report.json)
           if [[ "$latest" > "$(jq -r .full.end "$study")" && ( "$hour" < "09" || "$hour" > "18" ) && "$SCHEDULE" != '7,20 6 * * 1-5' ]]; then
@@ -82,11 +87,16 @@ jobs:
               echo "::warning::Study incomplete, retaining last dated comparison"
             fi
           fi
+          if ! aligned; then
+            echo "::warning::Rejected mixed research dates. Restoring the committed pair."
+            git show HEAD:frontend/src/research.json > "$study"
+          fi
           if ! node backend/verify-study.mjs; then
             echo "::warning::Invalid research snapshot, using the checked-in comparison"
             git show HEAD:frontend/src/research.json > "$study"
             node backend/verify-study.mjs
           fi
+          aligned || { echo "::error::No aligned research pair available"; exit 1; }
       - name: Build UI before sampling, fall back only for an incompatible study
         run: |
           set -euo pipefail
@@ -188,6 +198,7 @@ jobs:
         run: |
           cp frontend/public/report.json frontend/dist/report.json
           jq -c '.pulse' frontend/dist/report.json > frontend/dist/pulse.json
+          jq -e '.review.score | .dailyEnd != null and .dailyEnd == .minuteEnd and .minuteEnd == .pairedEnd' frontend/dist/report.json
           jq -e '.pulse.base == .generated and (.pulse.funds | length) == 5 and
             (.funds | map(.code)) == (.pulse.funds | map(.code)) and
             all(.funds[]; .latest == .series[-1][0]) and (has("benchmarkNavs") | not)' frontend/dist/report.json

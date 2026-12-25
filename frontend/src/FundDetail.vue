@@ -85,15 +85,15 @@ const trend = computed(() => {
   const rising = earlier === undefined ? null : fast >= earlier
   const limit = Math.max(rules.minDeviationPct, rules.maxSigma * (fund.volatility?.sigma20 ?? rules.fallbackSigma))
   const premium = (nav / fast - 1) * 100
-  const status = !ma20Streak ? '未超过 20 日线'
-    : ma20Streak < 3 ? '已连续 ' + ma20Streak + ' 天'
+  const status = !ma20Streak ? `未超过 ${rules.maFast} 日线`
+    : ma20Streak < rules.stableDays ? '已连续 ' + ma20Streak + ' 天'
     : rising === false ? '均线仍在下降'
-    : premium > limit ? '高出均线太多' : '已满 3 天'
+    : premium > limit ? '高出均线太多' : `已满 ${rules.stableDays} 天`
   const next = threshold > 0
-    ? '下一交易日净值约需涨 ' + threshold.toFixed(2) + '% 才能碰到当天的 20 日线。'
+    ? '下一交易日净值约需涨 ' + threshold.toFixed(2) + `% 才能碰到当天的 ${rules.maFast} 日线。`
     : threshold < 0
-      ? '下一个交易日净值若下跌约 ' + Math.abs(threshold).toFixed(2) + '%，就会回到当天的 20 日均线。'
-      : '下一个交易日净值需要上涨，才有机会超过 20 日均线。'
+      ? '下一个交易日净值若下跌约 ' + Math.abs(threshold).toFixed(2) + `%，就会回到当天的 ${rules.maFast} 日均线。`
+      : `下一个交易日净值需要上涨，才有机会超过 ${rules.maFast} 日均线。`
   return {
     loss: confirmedAdvice.state === 'LOSS',
     status, next, rising, limit, premium,
@@ -131,14 +131,14 @@ const chartMetrics = computed(() => {
   const items = [
     {
       label: '企稳指标（能否加仓）',
-      value: r.nav > r.fast ? `已站上 · 连站 ${r.ma20Streak}/3 天` : `未达标 · 还差 +${Math.max(0.1, standPct).toFixed(1)}%`,
-      note: r.nav > r.fast ? '连站 3 天后还需核对均线、偏离和预算' : '净值需先站上 20 日线',
+      value: r.nav > r.fast ? `已站上 · 连站 ${r.ma20Streak}/${rules.stableDays} 天` : `未达标 · 还差 +${Math.max(0.1, standPct).toFixed(1)}%`,
+      note: r.nav > r.fast ? `连站 ${rules.stableDays} 天后还需核对均线、偏离和预算` : `净值需先站上 ${rules.maFast} 日线`,
       tone: r.verdict === 'buy' ? 'good' : 'muted',
     },
     {
-      label: '中期趋势（20/60 强弱）',
+      label: `中期趋势（${rules.maFast}/${rules.maSlow} 强弱）`,
       value: r.fast > r.slow ? `多头偏强 (${pct(trendGap, 1)})` : `空头偏弱 (${pct(trendGap, 1)})`,
-      note: r.fast > r.slow ? '20 日均线在 60 日均线上方' : '20 日均线尚未超过 60 日均线',
+      note: r.fast > r.slow ? `${rules.maFast} 日均线在 ${rules.maSlow} 日均线上方` : `${rules.maFast} 日均线尚未超过 ${rules.maSlow} 日均线`,
       tone: r.fast > r.slow ? 'good' : 'warn',
     },
     {
@@ -160,7 +160,7 @@ const chartMetrics = computed(() => {
     {
       label: '波动温度（仓位节奏）',
       value: vol?.annVol60 ? `${vol.regime} (${vol.annVol60}%)` : '暂无波动数据',
-      note: !vol?.annVol60 ? '等待可用的波动率数据' : vol.regime === '高波动' ? '触发加仓时，模型将基础金额减半' : '按常规比例测算基础金额',
+      note: !vol?.annVol60 ? '等待可用的波动率数据' : vol.regime === '高波动' ? `触发加仓时，按基础金额的 ${100*rules.highVolDiscount}% 计` : '按常规比例测算基础金额',
       tone: vol?.regime === '高波动' ? 'warn' : 'muted',
     },
   ]
@@ -174,8 +174,8 @@ const chartMetrics = computed(() => {
 const chartKeys = computed(() => {
   const base = [
     { label: '单位净值 ' + price(props.row.nav), color: colors[0] },
-    { label: 'MA20 ' + price(props.row.fast), color: colors[1] },
-    { label: 'MA60 ' + price(props.row.slow), color: colors[2] },
+    { label: `MA${rules.maFast} ` + price(props.row.fast), color: colors[1] },
+    { label: `MA${rules.maSlow} ` + price(props.row.slow), color: colors[2] },
   ]
   if (showLongMA.value) {
     if (fund.value.longMA.ma100 !== null) base.push({ label: 'MA100 ' + price(fund.value.longMA.ma100), color: '#8a5a9e' })
@@ -226,12 +226,12 @@ const chartKeys = computed(() => {
         </div>
 
         <!-- Visual 3-Day MA20 Stabilization Progress Dots -->
-        <div v-if="trend.loss" class="streak-bar" aria-label="20日线企稳进度">
-          <span class="sb-label">MA20 企稳进度</span>
+        <div v-if="trend.loss" class="streak-bar" :aria-label="rules.maFast + '日线企稳进度'">
+          <span class="sb-label">MA{{ rules.maFast }} 企稳进度</span>
           <div class="sb-dots">
-            <i v-for="step in 3" :key="step" :class="{ filled: row.ma20Streak >= step }" />
+            <i v-for="step in rules.stableDays" :key="step" :class="{ filled: row.ma20Streak >= step }" />
           </div>
-          <b class="sb-text">{{ Math.min(3, row.ma20Streak) }}/3 日 · {{ trend.status }}</b>
+          <b class="sb-text">{{ Math.min(rules.stableDays, row.ma20Streak) }}/{{ rules.stableDays }} 日 · {{ trend.status }}</b>
         </div>
 
         <p v-if="row.dayView?.source === '收盘估算'" class="decision-detail">
@@ -256,7 +256,7 @@ const chartKeys = computed(() => {
           <p v-else>没有找到已走完 10 个交易日的相似走势。</p>
           <p v-if="evidence.errorCount">原买卖模型近 {{ evidence.errorCount }} 次尾盘估算平均偏差 {{ evidence.mae }} 个百分点，{{ evidence.outside }} 次超出误差带。</p>
           <p v-else>尚无可核对的尾盘估算。收盘拟合误差单独列在下方。</p>
-          <p>按净值偏离 20 日线、两条均线的差距和近 5 日涨跌匹配。至少 5 段不重叠走势和 10 笔尾盘实测才评价误差。样本数量不能代表买卖成功率。</p>
+          <p>按净值偏离 {{ rules.maFast }} 日线、两条均线的差距和近 5 日涨跌匹配。至少 5 段不重叠走势和 10 笔尾盘实测才评价误差。样本数量不能代表买卖成功率。</p>
         </details>
 
         <!-- Action-specific execution strip -->
@@ -301,10 +301,10 @@ const chartKeys = computed(() => {
             </b>
           </div>
           <div>
-            <span>{{ row.isLossMode ? '距回本还需涨' : row.state === 'ARMED' ? '峰值利润保护' : '距收益 +10%' }}</span>
+            <span>{{ row.isLossMode ? '距回本还需涨' : row.state === 'ARMED' ? '峰值利润保护' : `距收益 +${rules.armReturnPct}%` }}</span>
             <b v-if="row.isLossMode" class="be-num">+{{ row.holding.breakevenPct.toFixed(1) }}%</b>
             <b v-else-if="row.state === 'ARMED'" class="up">{{ money(row.holding.peakProfit) }}</b>
-            <b v-else class="be-num">待达 +10%</b>
+            <b v-else class="be-num">待达 +{{ rules.armReturnPct }}%</b>
           </div>
         </div>
         <p v-else class="empty-note">当前为空仓。</p>
@@ -348,21 +348,21 @@ const chartKeys = computed(() => {
             <template v-if="trend.loss">
               <dl>
                 <div>
-                  <dt>连续 3 天高于 20 日均线</dt>
-                  <dd>{{ row.ma20Streak >= 3 ? '已满 3 天' : '已达标 ' + row.ma20Streak + ' 天' }}</dd>
+                  <dt>连续 {{ rules.stableDays }} 天高于 {{ rules.maFast }} 日均线</dt>
+                  <dd>{{ row.ma20Streak >= rules.stableDays ? `已满 ${rules.stableDays} 天` : '已达标 ' + row.ma20Streak + ' 天' }}</dd>
                 </div>
                 <div>
-                  <dt>20 日线不低于 5 个交易日前</dt>
+                  <dt>{{ rules.maFast }} 日线不低于 5 个交易日前</dt>
                   <dd>{{ trend.rising === null ? '数据不足' : trend.rising ? '持平或上升' : '仍在下降' }}</dd>
                 </div>
                 <div>
-                  <dt>最多高出 20 日线 {{ trend.limit.toFixed(1) }}%</dt>
+                  <dt>最多高出 {{ rules.maFast }} 日线 {{ trend.limit.toFixed(1) }}%</dt>
                   <dd>{{ trend.premium === 0 ? '与均线持平' : (trend.premium > 0 ? '高出 ' : '低于均线 ') + Math.abs(trend.premium).toFixed(1) + '%' }}</dd>
                 </div>
               </dl>
               <p>满足这三项后，还要核对补仓记录、预算和仓位。</p>
             </template>
-            <p><strong>{{ trend.direction }}。</strong>20 日均线 {{ price(row.fast) }}，60 日均线 {{ price(row.slow) }}。近 20 个交易日涨跌幅为 {{ pct(fund.mom20Pct, 1) }}。</p>
+            <p><strong>{{ trend.direction }}。</strong>{{ rules.maFast }} 日均线 {{ price(row.fast) }}，{{ rules.maSlow }} 日均线 {{ price(row.slow) }}。近 20 个交易日涨跌幅为 {{ pct(fund.mom20Pct, 1) }}。</p>
             <details class="more">
               <summary>和过去的平均净值相比 <ChevronDown :size="14" /></summary>
               <p v-for="a in averages" :key="a.days">

@@ -193,10 +193,14 @@ def communication_history(extended):
     prices = {}
     try:
         prices = _history_eastmoney("csi931160", requests, limit, None)
+        FEED_DATES.setdefault('东财通信指数', {})['931160'] = max(prices, default=None)
         if len(prices) >= limit:
             return prices
     except (requests.RequestException, ValueError, TypeError, KeyError):
         pass
+    FEED_DATES.setdefault('东财通信指数', {}).setdefault('931160', None)
+    csi = FEED_DATES.setdefault('中证通信指数', {})
+    csi['931160'] = None
     # CSI publishes a dated series, sometimes one close behind the exchange.
     today = datetime.now(TZ).date()
     start = today - timedelta(days=limit * 2)
@@ -213,6 +217,7 @@ def communication_history(extended):
             value = float(row["close"])
             if math.isfinite(value) and value > 0 and day in opendate:
                 prices.setdefault(day, value)
+                csi['931160'] = max(csi['931160'] or '', day)
     except (requests.RequestException, KeyError, ValueError, TypeError):
         print("通信设备指数备用行情未取得")
     return prices
@@ -227,11 +232,14 @@ def benchmark_history(symbol, extended=False):
     # The provider caps a single page at 600 sessions.
     for host in ("web.ifzq.gtimg.cn/appstock/app/fqkline", "proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline"):
         try:
+            pages = FEED_DATES.setdefault('腾讯历史翻页' if host.startswith('web') else '腾讯代理翻页', {})
+            pages[symbol] = None
             rsp = requests.get(f"https://{host}/get", headers=HEADERS, timeout=10,
                                params={"param": f"{symbol},day,,{min(result)},600,qfq"})
             rsp.raise_for_status()
             older = _parse_qq_bars(symbol, rsp.json(), None)
             if min(older) < min(result):
+                pages[symbol] = max(older)
                 return {**older, **result}
         except (requests.RequestException, ValueError, KeyError, IndexError, TypeError):
             continue
@@ -765,6 +773,7 @@ def publish():
     if [f["code"] for f in funds] != list(FUNDS):
         raise ValueError("基金列表不匹配")
     state = Path(os.environ["RUNNER_TEMP"]) / "fund-quant-tail.json" if os.getenv("GITHUB_ACTIONS") else None
+    FEED_DATES.clear()
     ledger = json.loads(state.read_text()) if state and state.exists() else {}
 
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -805,6 +814,8 @@ def publish():
     ticks, now, attempts = sample_quotes(all_symbols, models)
     day = now.date().isoformat()
     session = window(now)
+    raw_days = {sym: tick[0].date().isoformat() for sym,tick in ticks.items() if tick[0] <= now}
+    quote_days = {sym: raw_days.get(sym) for sym in BASKET}
     if session == "已收盘":
         ticks = closing_ticks(prices, ticks, opendate[opendate.index(day) - 1], fetched_at, now)
     result = []
@@ -898,17 +909,21 @@ def publish():
     except (ValueError, TypeError, KeyError, IndexError) as exc:
         print("研究样本缺失", type(exc).__name__)
 
-    from source_health import update
+    from source_health import market_observations, update
     directory = state.parent if state else None
     try:
         file = directory / 'fund-quant-feeds.json' if directory else None
         stored = json.loads(file.read_text()) if file and file.exists() else {}
         data = stored.get(last, {})
         observations = {}
+        checked = set()
         if session != '尾盘' and (data.get('basis') is None or data.get('margin') is None):
             details = {}
             spot = history('sh000300').get(last)
             margin, basis = external(last, spot, details)
+            checked.add('margin')
+            if spot:
+                checked.add('basis')
             if margin is not None:
                 data['margin'] = margin
             if basis is not None:
@@ -920,22 +935,33 @@ def publish():
                 file.write_text(json.dumps(stored, allow_nan=False))
         if session != '尾盘':
             for label, key in [('沪深融资','margin'),('中金所 IF','basis')]:
-                if data.get(key) is not None:
+                if key not in checked:
+                    observations[label] = (last if key in data else None, '已缓存' if key in data else '缺现货')
+                elif (margin if key == 'margin' else basis) is not None:
                     observations[label] = (last, '成功')
-                elif key == 'margin' and day == last:
+                elif key == 'margin' and day == last and details.get('pendingMargin'):
                     observations[label] = (None, '待披露')
                 else:
                     observations[label] = (None, '失败')
         report['derivatives'] = dict(data, day=last)
         if report.get('breadth'):
             report['breadth'].update(data)
-        for name, label in [('_history_qq_proxy','腾讯代理'),('_history_tencent','腾讯日线'),('_history_eastmoney','东财日线')]:
-            results = FEED_DATES.get(name, {})
-            if results:
-                latest = max(filter(None, results.values()), default=None)
-                observations[label] = (latest, '成功' if latest and latest >= last else '失败')
-        observations['天天基金'] = (last, '失败' if report.get('cachedNavs') else '成功')
-        observations['季度持仓'] = (day if all(quarters_map.values()) else None, '成功' if all(quarters_map.values()) else '失败')
+        observations.update(market_observations(FEED_DATES, last))
+        quote_day = day if session in ('盘中','尾盘','午休','已收盘') and day in opendate else last
+        observations.update(market_observations({'腾讯即时 ETF':quote_days}, quote_day))
+        for prefix, label in [(False,'腾讯即时 A 股'),(True,'腾讯即时港股')]:
+            group = {sym: raw_days.get(sym)
+                     for sym in stock_symbols if sym.startswith('hk') == prefix}
+            if group:
+                observations.update(market_observations({label:group}, quote_day))
+        fallback = set(report.get('cachedNavs', []))
+        due = opendate[opendate.index(day)-1] if day in opendate and now.hour < 23 else max(d for d in opendate if d <= day)
+        for fund in funds:
+            code = fund['code']
+            observations['天天基金 ' + code] = (fund['latest'], '失败' if code in fallback or fund['latest'] < due else '成功')
+            quarter = next(iter(quarters_map[code]), {}).get('periodEnd')
+            fresh = quarter and (date.fromisoformat(day) - date.fromisoformat(quarter)).days <= 130
+            observations['季度持仓 ' + code] = (quarter, '成功' if fresh else '失败')
         if session in ('盘中', '尾盘'):
             count = sum(r.get('signal') == '估算有效' for r in result)
             observations['盘中估算齐全'] = (day if count == 5 else None, '成功' if count == 5 else '失败')

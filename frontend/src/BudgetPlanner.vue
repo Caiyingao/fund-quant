@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue'
 import { ChevronRight, Calculator, Sparkles } from '@lucide/vue'
+import { budgetRule } from './ruleText'
 import BudgetAmount from './BudgetAmount.vue'
 import { parseBudget, planBuys, type DecisionRow, type Market } from './conditions'
 import type { HoldingsFile } from './portfolio'
@@ -137,7 +138,7 @@ const dates = computed(() => [...new Set(props.rows.map(r => r.fund.latest))].jo
     <details class="fold-box">
       <summary>试算金额与限额规则</summary>
       <div class="fold-content">
-        <p>输入今日总上限（含已有现金池）。先看趋势转强（20%），再看初步企稳（10%），高波动自动减半；单日总额 ≤30%，近 20 日 ≤50%，单只成本占比 ≤30%，单笔 ≥10 元。仅作本地试算，不改变 14:50 提醒或自动下单。</p>
+        <p>输入今日总上限（含已有现金池）。{{ budgetRule }}仅作本地试算，不改变 14:50 提醒或自动下单。</p>
       </div>
     </details>
   </section>

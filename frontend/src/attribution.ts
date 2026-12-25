@@ -1,3 +1,4 @@
+import rules from './params.json' with { type: 'json' }
 // Task 13: Automated 4-Dimensional Attribution (Data / Valuation / Timing / Sizing + Residual)
 // and Daily / Weekly / Monthly Strategy Review.
 // Strictly separated from live tail execution; unconfirmed pending orders NEVER enter personal PnL;
@@ -215,14 +216,14 @@ export function buildAutomatedReview(
     let cat: AttributionDimension = 'normal'
     let detail = '正式净值与尾盘预期一致，未触发异常边界'
 
-    const cashZeroBlocked = verifiedBook && (verifiedBook.cashPool ?? 0) < 10
+    const cashZeroBlocked = verifiedBook && (verifiedBook.cashPool ?? 0) < rules.minOrderYuan
     const costTotal = hasVerifiedHoldings
       ? funds.reduce((s, fx) => s + (verifiedBook!.funds[fx.code]?.lots ?? []).reduce((a, l) => a + l.cost, 0), 0)
       : 0
     const ownCost = hasVerifiedHoldings
       ? (verifiedBook!.funds[f.code]?.lots ?? []).reduce((a, l) => a + l.cost, 0)
       : 0
-    const concCapped = costTotal > 0 && ownCost / costTotal >= 0.30
+    const concCapped = costTotal > 0 && ownCost / costTotal >= rules.fundConcCapPct / 100
 
     if (!recAsOf) {
       cat = 'data'
@@ -251,8 +252,8 @@ export function buildAutomatedReview(
     } else if (recAsOf.verdict === 'hold' && (cashZeroBlocked || concCapped) && f.series.at(-1)![1] > f.series.at(-1)![2]) {
       cat = 'sizing'
       detail = cashZeroBlocked
-        ? '净值位于 20 日线上方，受现金池余额为 0 约束未分配加仓预算'
-        : '受单基成本占比 30% 上限约束限制增量仓位'
+        ? `净值位于 ${rules.maFast} 日线上方，受现金池低于 ${rules.minOrderYuan} 元 约束未分配加仓预算`
+        : `受单基成本占比 ${rules.fundConcCapPct}% 上限约束限制增量仓位`
     }
 
     dimensionBreakdown[cat]++

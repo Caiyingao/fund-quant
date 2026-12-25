@@ -3,7 +3,8 @@ import { syncFixture } from './nav-window.mjs'
 // Task 06 (strategy version registry, promotion gates, rollback drills & ledger preservation),
 // Task 07 (experiment ledger retaining failures, DSR, PBO CSCV, block bootstrap & fragility checks).
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { ruleGuide } from '../frontend/src/ruleText.ts'
+import { writeFileSync, readFileSync } from 'node:fs'
 import { reconcile, tailQuality } from './audit.mjs'
 import {
   STRATEGY_REGISTRY,
@@ -203,3 +204,12 @@ assert.equal(scoreForward(ledger.slice(1),calendar,'trade-v1.0',paramHash).forwa
 
 assert.equal(paramHash,'a3ce287ddb097d373cd473434ea864ca226714e03cd05f02c6c659198eca4272',
   'trade-v1.0 parameters frozen. Register a new version before changing live thresholds.')
+
+const doc = new URL('../README.md',import.meta.url)
+const original = readFileSync(doc,'utf8')
+const section = /<!-- rules:start -->[\s\S]*?<!-- rules:end -->/
+assert.match(original,section)
+const rendered = original.replace(section, ['<!-- rules:start -->',
+  ...ruleGuide.map(r=>`- **${r.title}** · ${r.text}`),'<!-- rules:end -->'].join('\n'))
+if (process.argv.includes('--write-doc')) writeFileSync(doc,rendered)
+else assert(original === rendered,'参数说明未同步，运行 node backend/verify-governance.mjs --write-doc')

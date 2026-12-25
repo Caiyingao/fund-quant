@@ -1,13 +1,23 @@
 """Optional offline acquisition. Keep all raw quotes outside the public repository."""
 import argparse
 import hashlib
+from datetime import date, datetime, timedelta
 import json
 from pathlib import Path
 import time
 
 from backtest import anniversary
 from intraday import BASKET, FACTORS
-from report import opendate, ROOT
+from report import opendate, ROOT, TZ
+from source_health import market_observations, update
+
+# Each CLI run counts at most once per provider and timeframe.
+downloads = {}
+
+
+def observe_request(name, symbol, date_seen=None):
+    downloads.setdefault(name, {})[symbol] = date_seen
+
 
 
 def dates_for(snapshot):
@@ -81,6 +91,7 @@ def references(folder):
     if folder.resolve().is_relative_to(ROOT):
         raise ValueError("请将原始分钟数据存放在仓库外")
     folder.mkdir(parents=True, exist_ok=True)
+    observe_request('pytdx 除权', 'ETF')
     api = TdxHq_API()
     if not api.connect(*hq_hosts[5][1:], time_out=8):
         raise ConnectionError("无法核对 ETF 除权信息")
@@ -96,12 +107,16 @@ def references(folder):
         (folder / "actions.json").write_text(json.dumps(adjustments, allow_nan=False))
     finally:
         api.disconnect()
+    observe_request('pytdx 除权', 'ETF', datetime.now(TZ).date().isoformat())
     for sym in BASKET:
+        observe_request('腾讯 ETF 收盘', sym)
         time.sleep(0.25)
         resp = requests.get("https://web.ifzq.gtimg.cn/appstock/app/fqkline/get",
                             params={"param": f"{sym},day,,,600,"}, timeout=12)
         resp.raise_for_status()
         closes = {row[0]: float(row[2]) for row in resp.json()["data"][sym]["day"]}
+        observe_request('腾讯 ETF 收盘', sym, max(d for d,v in closes.items() if v > 0))
+        observe_request('新浪 ETF 五分钟', sym)
         (folder / f"{sym}-raw.json").write_text(json.dumps(closes, allow_nan=False))
         time.sleep(0.6)
         resp = requests.get("https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData",
@@ -110,6 +125,7 @@ def references(folder):
         resp.raise_for_status()
         if not resp.json():
             raise ValueError(sym + " 分钟 K 线为空")
+        observe_request('新浪 ETF 五分钟', sym, max(row['day'][:10] for row in resp.json() if float(row['close']) > 0))
         (folder / f"{sym}-5.json").write_bytes(resp.content)
 
 
@@ -227,9 +243,20 @@ def fetch_hk(folder, snapshot=None):
             ("yh60", chart, dict(interval="60m", range="730d")),
             ("qq", "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get", {"param": f"{sym},day,,,640,"}),
         ]:
+            label = '腾讯港股日线' if suffix == 'qq' else 'Yahoo 港股 ' + params['interval']
+            observe_request(label, sym)
             response = requests.get(url, params=params, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
             response.raise_for_status()
-            response.json()
+            payload = response.json()
+            if suffix == 'qq':
+                latest = max(r[0] for r in payload['data'][sym]['day'] if float(r[2]) > 0)
+            else:
+                bars = payload['chart']['result'][0]
+                if bars['meta']['dataGranularity'] != params['interval'] or bars['meta']['symbol'] != f"{int(sym[2:]):04}.HK":
+                    raise ValueError(sym + ' 港股行情不匹配')
+                times = zip(bars['timestamp'], bars['indicators']['quote'][0]['close'], strict=True)
+                latest = datetime.fromtimestamp(max(t for t,v in times if v and v > 0), TZ).date().isoformat()
+            observe_request(label, sym, latest)
             (folder / f"{sym}-{suffix}.json").write_bytes(response.content)
             time.sleep(.4)
         info = save_hk(folder, sym)
@@ -325,8 +352,6 @@ if __name__ == "__main__":
     parser.add_argument("--references", action="store_true")
     parser.add_argument("--hong-kong", action="store_true")
     args = parser.parse_args()
-    from datetime import date
-    from source_health import update
     source = 'Yahoo' if args.hong_kong else '参考收盘' if args.references else 'BaoStock' if args.stocks else 'pytdx'
     args.folder.mkdir(exist_ok=True, parents=True)
     success = False
@@ -340,6 +365,8 @@ if __name__ == "__main__":
         (args.folder / 'minute.sha256').write_text(json.dumps(result, sort_keys=True))
         success = True
     finally:
-        today = date.today().isoformat()
-        stale = latest and (date.today() - date.fromisoformat(latest)).days > 10
-        update(args.folder / 'feed-health.json', {source:(latest, '成功' if success and not stale else '失败')}, today)
+        today = datetime.now(TZ).date().isoformat()
+        stale = latest and (date.fromisoformat(today) - date.fromisoformat(latest)).days > 10
+        observations = market_observations(downloads, (date.fromisoformat(today)-timedelta(days=10)).isoformat())
+        observations[source] = (latest, '成功' if success and not stale else '失败')
+        update(args.folder / 'feed-health.json', observations, today)

@@ -2,7 +2,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
-from datetime import date
+from datetime import date, datetime
 import json
 import math
 from pathlib import Path
@@ -11,8 +11,9 @@ import sys
 
 from ma500 import INDEXES, reference
 from factors import build_causal_sentiment_panel
-from intraday import benchmark_history, BASKET, fetch_top10_quarters, history
-from report import FUNDS, FIRST, ROOT, PublicFund, opendate, download, compute_volatility, compute_episode_state
+from source_health import update, market_observations
+from intraday import FEED_DATES, benchmark_history, BASKET, fetch_top10_quarters, history
+from report import TZ, FUNDS, FIRST, ROOT, PublicFund, opendate, download, compute_volatility, compute_episode_state
 from risk import risk_layers
 
 
@@ -134,9 +135,18 @@ if __name__ == "__main__":
     parser.add_argument("--fetch-only", action="store_true")
     parser.add_argument("--summary", action="store_true", help="Also refresh the dated UI comparison")
     args = parser.parse_args()
+
+    def record_history():
+        expected = min(rows[-1][0] for _, rows in data['nav'].values())
+        observed = market_observations(FEED_DATES, expected)
+        update(args.snapshot.parent/'fund-quant-health.json',
+               {'研究 '+k: v for k,v in observed.items()}, datetime.now(TZ).date().isoformat())
+        FEED_DATES.clear()
+
     if not args.snapshot.exists():
         with redirect_stdout(sys.stderr):
             data = collect()
+            record_history()
         with args.snapshot.open("x", encoding="utf8") as dest:
             json.dump(data, dest, ensure_ascii=False, allow_nan=False)
     else:
@@ -148,6 +158,7 @@ if __name__ == "__main__":
             else:
                 with ThreadPoolExecutor(max_workers=2) as pool:
                     indexes = dict(zip(INDEXES, pool.map(lambda s: benchmark_history(s, True), INDEXES)))
+                record_history()
             ext_sent_path = args.snapshot.parent / "sentiment-1225.json"
             ext_sent = json.loads(ext_sent_path.read_text(encoding="utf8")) if ext_sent_path.exists() else None
             paths = replay_input(**data, indexes=indexes, external_sentiment=ext_sent)
