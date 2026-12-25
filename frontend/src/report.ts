@@ -146,9 +146,34 @@ export interface RiskLayers {
   })[]
 }
 
+export interface ImpliedExposureInfo {
+  asOf: string
+  disclaimer: string
+  method: string
+  exposures: { symbol: string; name: string; weight: number; ci90: [number, number] }[]
+  unexplainedSharePct: number
+}
+
+export interface DriftMonitorInfo {
+  asOf: string
+  alert: boolean
+  label: string
+  metrics: {
+    quarter: string
+    corr20: number | null
+    cusum: number
+    resRatio?: number
+    knownOverlapPct?: number | null
+    excluded: string | null
+  }
+  excludedAnomalies: Record<string, number>
+}
+
 export interface Snapshot {
-  quoteModel?: QuoteModel
-  valuationModel?: QuoteModel & { diagnostics: { quality: string } }
+  quoteModel?: QuoteModel & { version?: string; diagnostics?: { quality: string; band?: number } }
+  valuationModel?: QuoteModel & { version?: string; diagnostics: { quality: string } }
+  impliedExposure?: ImpliedExposureInfo
+  driftMonitor?: DriftMonitorInfo
   valuation?: { move: number; asOf: string; expires: string }
   lastAdvice?: { at: string; verdict: 'hold' | 'buy' | 'sell' }
   noonEstimate?: { day: string; move: number; adaptive?: boolean }
@@ -204,9 +229,42 @@ export interface Evidence {
   level: string
 }
 
+export interface DeliveryStats {
+  onTime: number
+  late: number
+  incomplete: number
+  missingDays: number
+  closedDays: number
+}
+
+export interface FrozenSnapshotRecord {
+  day: string
+  at: string
+  code: string
+  move: number | null
+  band?: number | null
+  verdict: 'hold' | 'buy' | 'sell' | 'pending'
+  version?: string
+  quoteSource?: string
+  quoteTime?: string | null
+  calcTime?: string
+  quality?: string
+  coverage?: number | null
+  amount?: number
+  shares?: number
+  pauseReason?: string | null
+  actual: number | null
+  error?: number | null
+  signedError?: number | null
+  outsideBand?: boolean | null
+  forward?: (number | null)[]
+}
+
 export interface SignalReview {
   quality?: { end: string | null; sessions: number; complete: number; byCutoff: number; count: number
-    missing: number; mae: number | null; bias: number | null; p90: number | null; outside: number }
+    missing: number; mae: number | null; bias: number | null; p90: number | null; outside: number
+    delivery?: DeliveryStats }
+  records?: FrozenSnapshotRecord[]
   evidence?: Record<string, Evidence>
   daily?: { day: string; at: string | null; valid: number; rows: {
     code: string; verdict: 'buy' | 'hold' | 'sell' | 'pending'; forward: (number | null)[]
@@ -217,8 +275,7 @@ export interface SignalReview {
   mae: number | null
   outside: number
   horizons: { days: number; count: number; positive: number; mean: number | null }[]
-  recent: { day: string; at: string; code: string; move: number | null; actual: number | null
-    verdict: 'hold' | 'buy' | 'sell' | 'pending' }[]
+  recent: FrozenSnapshotRecord[]
 }
 
 export interface Ma500 {

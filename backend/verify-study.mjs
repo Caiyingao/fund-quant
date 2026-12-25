@@ -140,3 +140,12 @@ for (const test of [deposits.full, deposits.stress, ...deposits.blocks]) {
   }
 }
 console.log('Verified paired irregular deposits, single-group limits and half-size comparator')
+
+assert(study.governance?.activeTradingVersion === 'trade-v1.0' && study.governance.drills.length === 4)
+assert(study.overfit?.trialsExecuted >= 40 && study.overfit.experiments.length >= 6)
+assert(study.overfit.pboTwoYears.splits === 70 && study.overfit.pboCommonWindow.splits === 70)
+assert(study.allocators?.methods.length === 5 && study.opportunityCost?.plans.length === 6)
+assert(study.extremeStress?.scenarios.length === 6 && study.extremeStress.varTable.length === 4)
+assert(study.regimeStudy?.states.length === 5 && study.analogueStudy?.latest?.horizons.length === 3)
+assert(study.sentimentAblation?.factors.length === 9 && study.sentimentAblation.factors.every(f => !f.admittedToFormalScore))
+console.log('Verified governance, DSR/PBO overfit checks, 5 allocators, 6-plan opportunity cost, 5-state regimes & 9-factor ablation')

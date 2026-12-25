@@ -15,6 +15,7 @@ import requests
 from xalpha.cons import opendate
 
 from ma500 import INDEXES, reference
+from models import evaluate_implied_exposures, evaluate_manager_drift
 from risk import PROXIES, risk_layers
 from report import FUNDS, ROOT, TZ, parse_iso_date
 
@@ -506,6 +507,7 @@ def fit(fund, prices, quarters, tail_errors, *, adaptive=True):
     if updated:
         method = f"重仓股动态权重（{latest_q['periodEnd']} 季报）+ 7 只 ETF"
     return dict(
+        version="val-adaptive-v1.1" if updated else "quote-ridge-v1.0",
         adaptive=bool(updated),
         symbols=symbols,
         top10=latest_valid_top10 if use_hybrid else [],
@@ -811,6 +813,25 @@ def publish():
                 and "15:00" <= tick[0].strftime("%H:%M") <= "15:10" and tick[0] <= now):
             item["sectorClose"] = dict(symbol=proxy, move=round(tick[1], 2), at=tick[0].isoformat(timespec="seconds"))
         item["risk"] = risk
+        if code not in FACTORS:
+            imp = evaluate_implied_exposures(code, f["series"], prices)
+            if imp:
+                item["impliedExposure"] = {
+                    "asOf": imp["asOf"],
+                    "disclaimer": imp["disclaimer"],
+                    "method": imp["primaryMethod"],
+                    "exposures": imp["primaryExposures"],
+                    "unexplainedSharePct": imp["unexplainedSharePct"],
+                }
+            dr = evaluate_manager_drift(code, f["series"], quarters_map[code], prices)
+            if dr:
+                item["driftMonitor"] = {
+                    "asOf": dr["asOf"],
+                    "alert": dr["currentAlert"],
+                    "label": dr["currentLabel"],
+                    "metrics": dr["currentMetrics"],
+                    "excludedAnomalies": dr["excludedAnomalies"],
+                }
         records = ledger.setdefault(code, {})
         if session == "尾盘" and move is not None:
             records.setdefault(day, move)

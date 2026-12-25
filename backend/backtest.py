@@ -10,6 +10,7 @@ import subprocess
 import sys
 
 from ma500 import INDEXES, reference
+from factors import build_causal_sentiment_panel
 from intraday import benchmark_history, BASKET, fetch_top10_quarters, history
 from report import FUNDS, FIRST, ROOT, PublicFund, opendate, download, compute_volatility, compute_episode_state
 from risk import risk_layers
@@ -63,7 +64,7 @@ def long_history(nav, end):
     return dict(paths=paths, dates=days)
 
 
-def replay_input(nav, quarters, prices, volumes, indexes):
+def replay_input(nav, quarters, prices, volumes, indexes, external_sentiment=None):
     if set(nav) != set(FUNDS):
         raise ValueError("回测仅允许原五只基金")
     ends = {full[-1][0] for _, full in nav.values()}
@@ -116,8 +117,14 @@ def replay_input(nav, quarters, prices, volumes, indexes):
             multi[day] = {code: x["multiple"] for code, x in expanded["matches"].items()}
         if snapshot and len(snapshot["matches"]) == len(FUNDS):
             multipliers[day] = {code: x["multiple"] for code, x in snapshot["matches"].items()}
+    sentiment = build_causal_sentiment_panel(
+        window[warmup:],
+        dict(prices=prices, volumes=volumes, quarters=quarters),
+        external_sentiment,
+    )
     return dict(paths=paths, dates=window[warmup:], start=calendar[0],
-                middle=anniversary(end, 1), multipliers=multipliers, multi=multi, groups=groups, extendedNav=long_history(nav, end))
+                middle=anniversary(end, 1), multipliers=multipliers, multi=multi, groups=groups,
+                extendedNav=long_history(nav, end), sentiment=sentiment)
 
 
 if __name__ == "__main__":
@@ -141,7 +148,9 @@ if __name__ == "__main__":
             else:
                 with ThreadPoolExecutor(max_workers=2) as pool:
                     indexes = dict(zip(INDEXES, pool.map(lambda s: benchmark_history(s, True), INDEXES)))
-            paths = replay_input(**data, indexes=indexes)
+            ext_sent_path = args.snapshot.parent / "sentiment-1225.json"
+            ext_sent = json.loads(ext_sent_path.read_text(encoding="utf8")) if ext_sent_path.exists() else None
+            paths = replay_input(**data, indexes=indexes, external_sentiment=ext_sent)
         run = subprocess.run(["node", "backend/replay.mjs"], cwd=ROOT, check=True, text=True,
                              input=json.dumps(paths, allow_nan=False), stdout=subprocess.PIPE)
         if args.summary:

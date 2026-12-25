@@ -389,10 +389,14 @@ const chartKeys = computed(() => {
             <p v-if="snapshot.band != null">模型把估算涨跌幅分别调高、调低 <strong>{{ snapshot.band.toFixed(2) }} 个百分点</strong>。如果操作建议随之改变，页面就会提示「临界核对」。实际误差可能更大。</p>
             <details class="more">
               <summary>估算方法与历史记录 <ChevronDown :size="14" /></summary>
+              <p>当前正式策略版本 <code>trade-v1.0</code> · 交易估值模型 <code>{{ snapshot.quoteModel?.version ?? 'quote-ridge-v1.0' }}</code><template v-if="snapshot.valuationModel"> · 页面展示估值 <code>{{ snapshot.valuationModel.version ?? 'val-adaptive-v1.1' }}</code>（不替代买卖信号）</template></p>
               <p>历史拟合质量{{ snapshot.quality }}<template v-if="snapshot.method"> · {{ snapshot.method }}</template></p>
               <p v-if="snapshot.recentMAE != null">近 20 个交易日收盘平均误差 {{ snapshot.recentMAE.toFixed(3) }} 个百分点。</p>
               <p v-if="snapshot.holdoutEtfMAE != null && snapshot.weighted">前 20 日比较模型，后 {{ snapshot.holdoutDays }} 日单独核对。同期只用 ETF 的平均误差为 {{ snapshot.holdoutEtfMAE.toFixed(3) }} 个百分点。季报可用时点按披露期限估计。</p>
-              <p v-if="snapshot.bandMultiplier != null">误差检查范围按基础值的 {{ snapshot.bandMultiplier }} 倍计算。</p>
+              <p v-if="snapshot.bandMultiplier != null">误差检查范围按基础值的 {{ snapshot.bandMultiplier }} 倍计算（含港股休市错位、季报超期或风格漂移保护）。缺少港股或停牌个股报价时仅按有效覆盖核验，不插值补价。</p>
+              <template v-if="snapshot.impliedExposure">
+                <p><strong>模型推测暴露（未解释残差 {{ snapshot.impliedExposure.unexplainedSharePct.toFixed(1) }}%）：</strong>{{ snapshot.impliedExposure.disclaimer }}</p>
+              </template>
               <dl v-if="snapshot.history.length">
                 <div v-for="point in snapshot.history.slice().reverse()" :key="point.day">
                   <dt>{{ point.day }}</dt><dd>相差 {{ point.error.toFixed(3) }} 个百分点</dd>

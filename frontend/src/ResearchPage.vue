@@ -7,11 +7,26 @@ import MinuteStudy from './MinuteStudy.vue'
 import DepositStudy from './DepositStudy.vue'
 import LossStudy from './LossStudy.vue'
 import Ma500Panel from './Ma500Panel.vue'
-import type { DecisionRow } from './conditions'
+import type { DecisionRow, Market } from './conditions'
+import type { HoldingsFile } from './portfolio'
+import type { Pulse } from './report'
 import ForwardReview from './ForwardReview.vue'
 import StrategyStudy from './StrategyStudy.vue'
+import ModelRegistryPanel from './ModelRegistryPanel.vue'
+import AllocationStressPanel from './AllocationStressPanel.vue'
+import RegimeFactorPanel from './RegimeFactorPanel.vue'
+import AttributionReviewPanel from './AttributionReviewPanel.vue'
 
-const props = defineProps<{ rows: DecisionRow[]; ma500?: Ma500 | null; observation: ReturnType<typeof observe>; funds: Fund[]; review?: SignalReview }>()
+const props = defineProps<{
+  rows: DecisionRow[]
+  portfolio?: HoldingsFile | null
+  market: Market
+  pulse?: Pulse
+  ma500?: Ma500 | null
+  observation: ReturnType<typeof observe>
+  funds: Fund[]
+  review?: SignalReview
+}>()
 defineEmits<{ back: [] }>()
 const comparison = useTemplateRef<HTMLElement>('comparison')
 const metrics = computed(() => props.observation?.long)
@@ -29,6 +44,8 @@ const number = (n: number | null, percent = false) => n === null ? '—' :
     <div class="columns">
       <div class="left">
       <MinuteStudy />
+      <ModelRegistryPanel />
+      <AllocationStressPanel :rows="rows" :portfolio="portfolio" :market="market" :ma500="ma500" />
       <section v-if="observation && metrics" class="panel context">
         <div class="hero">
           <span>{{ observation.day }} 收盘 · 市场环境</span>
@@ -89,6 +106,8 @@ const number = (n: number | null, percent = false) => n === null ? '—' :
       <ForwardReview :funds="funds" :review="review" />
       </div>
       <div ref="comparison">
+        <AttributionReviewPanel :funds="funds" :pulse="pulse" :review="review" :portfolio="portfolio" />
+        <RegimeFactorPanel />
         <Ma500Panel :reference="ma500" :rows="rows" />
         <StrategyStudy />
       </div>

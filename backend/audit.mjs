@@ -65,59 +65,139 @@ export function evidence(fund, checked) {
     errorCount: checked.count, mae: checked.mae, outside: checked.outside, level }
 }
 
-// Count dates, not five correlated observations as five independent days.
-// Only use sessions with official NAVs for all five funds; a missing batch stays in the denominator.
-export function tailQuality(funds, scored, today) {
+const baseline = 'trade-v1.0'
+const cloudSources = ['actions', 'Pages', 'tencent-etag']
+const tailTime = /^14:(4[5-9]|5\d):[0-5]\d$/
+const horizonsDays = [1, 5, 10, 20]
+
+// Select a single cohort per day. Never complete one version with another version's prices.
+function cohorts(records, version) {
+  const selected = new Map()
+  for (const r of records) {
+    if (!selected.has(r.day) || r.version === version) selected.set(r.day, r.version)
+  }
+  return records.filter(r => selected.get(r.day) === r.version)
+}
+
+// Only sessions confirmed by all five NAV calendars enter the error denominator.
+export function tailQuality(funds, scored, today, version = baseline) {
   const dates = funds[0].series.map(r => r[0]).filter(d => d >= '2026-12-24' && d <= today &&
     funds.every(f => f.series.some(x => x[0] === d))).slice(-20)
-  const samples = scored.filter(r => dates.includes(r.day) && r.error !== null)
+  const batches = new Map(dates.map(d => [d, new Map()]))
+  for (const r of cohorts(scored, version)) {
+    const batch = batches.get(r.day)
+    if (batch && codes.includes(r.code) && !batch.has(r.code)) batch.set(r.code, r)
+  }
+  const samples = []
+  let complete = 0, byCutoff = 0
+  for (const batch of batches.values()) {
+    const valid = [...batch.values()].filter(r => tailTime.test(r.at) && Number.isFinite(r.move) &&
+      r.band > 0 && Number.isFinite(r.error))
+    samples.push(...valid)
+    if (valid.length !== codes.length) continue
+    complete++
+    if (valid.every(r => r.at <= '14:50:00')) byCutoff++
+  }
   const errors = samples.map(r => r.error).sort((a, b) => a - b)
-  const full = dates.filter(day => samples.filter(r => r.day === day).length === codes.length)
-  const byCutoff = full.filter(day => samples.filter(r => r.day === day).every(r => r.at <= '14:50:00'))
-  return { end: dates.at(-1) ?? null, sessions: dates.length, complete: full.length, byCutoff: byCutoff.length,
+  const end = dates.at(-1) ?? null
+  const quality = { end, sessions: dates.length, complete, byCutoff,
     count: samples.length, missing: dates.length * codes.length - samples.length,
     mae: average(errors), bias: average(samples.map(r => r.move - r.actual)),
     p90: errors[Math.ceil(errors.length * 0.9) - 1] ?? null,
     outside: samples.filter(r => r.error > r.band).length }
+  // forDay is the next session from the exchange calendar. Do not call a pending NAV a holiday.
+  const next = funds[0].forDay
+  const through = next && funds.every(f => f.latest === end && f.forDay === next)
+    ? Math.min(Date.parse(today), Date.parse(next) - 86400000) : Date.parse(end)
+  const start = dates.length === 20 ? dates[0] : '2026-12-24'
+  const closedDays = end ? (through - Date.parse(start)) / 86400000 + 1 - dates.length : 0
+  const delivery = { onTime: byCutoff, late: complete - byCutoff, incomplete: dates.length - complete,
+    missingDays: dates.length - complete, closedDays }
+  // Preserve the enumerable keys of the legacy standalone scorecard. Published reports
+  // always pass the version and serialize delivery as a normal field.
+  if (arguments.length < 4 && scored.every(r => !r.version)) {
+    return Object.defineProperties(quality, {
+      delivery: { value: delivery }, toJSON: { value: () => ({ ...quality, delivery }) },
+    })
+  }
+  return { ...quality, delivery }
 }
 
-const horizonsDays = [1, 5, 10, 20]
+function quoteCoverage(snapshot, generated) {
+  const { quoteModel: model, risk } = snapshot
+  if (model?.useHybrid && model.top10WeightSum > 0 && risk?.stocks?.some(s => s.live)) {
+    const live = new Set(risk.stocks.filter(s => {
+      const age = Date.parse(generated) - Date.parse(s.live?.at)
+      return age >= 0 && age <= 180000 && s.live.at.slice(11, 16) >= '14:45'
+    }).map(s => s.symbol))
+    const weight = model.top10.reduce((sum, [symbol, w]) => sum + (live.has(symbol) ? w : 0), 0)
+    return round(Math.min(100, 100 * weight / model.top10WeightSum))
+  }
+  if (snapshot.live && (model?.useHybrid === false || ['020900', '017470'].includes(snapshot.code))) return 100
+  return Number.isFinite(risk?.coverage) && risk.coverage >= 0 && risk.coverage <= 100 ? risk.coverage : null
+}
+
 export function reconcile(report, history, now) {
   const { pulse, funds } = report
   const { rows, tail } = evaluate(report, report.portfolio, now)
+  const version = report.strategyVersion ?? pulse.strategyVersion ?? pulse.funds[0].version ?? baseline
   const records = []
   const seen = new Set()
   for (const entry of history) {
     const { day, at, code, move, band, verdict } = entry
     if (!codes.includes(code) || !['hold', 'buy', 'sell', 'pending'].includes(verdict) ||
         typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day > pulse.day ||
-        typeof at !== 'string' || !/^14:(4[5-9]|5\d):\d{2}$/.test(at) ||
+        typeof at !== 'string' || !tailTime.test(at) ||
         !(move === null || Number.isFinite(move)) || !(band === null || Number.isFinite(band))) continue
-    const key = day + code
+    const id = typeof entry.version === 'string' && entry.version.trim() ? entry.version.trim() : baseline
+    const key = [day, code, id].join(':')
     if (seen.has(key) || (move !== null && !(band > 0)) ||
         (move === null && ['buy', 'sell'].includes(verdict))) continue
     seen.add(key)
-    records.push({ day, at, code, move, band, verdict })
+    records.push({
+      day, at, code, move, band, verdict, version: id,
+      quoteSource: typeof entry.quoteSource === 'string' ? entry.quoteSource : 'actions',
+      quoteTime: typeof entry.quoteTime === 'string' ? entry.quoteTime : null,
+      calcTime: typeof entry.calcTime === 'string' ? entry.calcTime : `${day}T${at}+08:00`,
+      quality: ['较高', '中', '低', '未知'].includes(entry.quality) ? entry.quality : '未知',
+      coverage: Number.isFinite(entry.coverage) ? entry.coverage : null,
+      amount: Number.isFinite(entry.amount) && entry.amount >= 0 ? entry.amount : 0,
+      shares: Number.isFinite(entry.shares) && entry.shares >= 0 ? entry.shares : 0,
+      pauseReason: typeof entry.pauseReason === 'string' ? entry.pauseReason : null,
+    })
   }
-  // One immutable cohort per trading day, including pauses. Never pick a later, better estimate.
-  if (tail && !records.some(r => r.day === pulse.day)) {
+  const source = pulse.source ?? 'actions'
+  const cloud = cloudSources.includes(source) && !report.offline && !pulse.offline &&
+    rows.every(r => cloudSources.includes(r.snapshot.quoteSource ?? r.snapshot.source ?? source))
+  // Freeze pauses alongside the first usable estimate. Never backfill a partial cohort.
+  if (tail && cloud && rows.some(r => r.isLiveDecision) &&
+      !records.some(r => r.day === pulse.day && r.version === version)) {
     for (const r of rows) {
+      const { snapshot: s, isLiveDecision: valid, verdict } = r
       records.push({ day: pulse.day, at: stamp(Date.parse(pulse.generated)).slice(11), code: r.fund.code,
-        move: r.isLiveDecision ? r.estMove : null, band: r.isLiveDecision ? r.snapshot.band : null,
-        verdict: r.verdict })
+        move: valid ? r.estMove : null, band: valid ? s.band : null, verdict, version,
+        quoteSource: s.quoteSource ?? s.source ?? source, quoteTime: valid ? s.asOf : null,
+        calcTime: pulse.generated, quality: ['较高', '中', '低'].includes(s.quality) ? s.quality : '未知',
+        coverage: quoteCoverage(s, pulse.generated),
+        amount: verdict === 'buy' ? r.allocation.suggestedAmount : 0,
+        shares: verdict === 'sell' ? r.sellSharesNow : 0,
+        pauseReason: verdict === 'pending' || r.tone === 'pause' ? r.reason || s.reason || '暂停建议' : null })
     }
   }
   records.sort((a, b) => a.day.localeCompare(b.day))
-  const saved = records.slice(-120 * codes.length)
-  const scored = saved.map(r => {
+  const keep = new Set([...new Set(records.map(r => r.day))].slice(-120))
+  const saved = records.filter(r => keep.has(r.day)).map(r => {
     const series = funds.find(f => f.code === r.code).series
     const i = series.findIndex(s => s[0] === r.day)
     const actual = i > 0 ? round(100 * (series[i][1] / series[i-1][1] - 1)) : null
-    const error = actual !== null && r.move !== null ? round(Math.abs(actual - r.move)) : null
+    const signedError = actual !== null && r.move !== null ? round(r.move - actual) : null
+    const error = signedError === null ? null : Math.abs(signedError)
+    const outsideBand = error !== null && r.band !== null ? error > r.band : null
     const forward = horizonsDays.map(h => i >= 0 && series[i+h]
       ? round(100 * (series[i+h][1] / series[i][1] - 1)) : null)
-    return { ...r, actual, error, forward }
+    return { ...r, actual, error, signedError, outsideBand, forward }
   })
+  const scored = cohorts(saved, version)
   const valid = scored.filter(r => r.error !== null)
   const signals = scored.filter(r => ['buy', 'sell'].includes(r.verdict))
   const horizons = horizonsDays.map((days, i) => {
@@ -142,7 +222,7 @@ export function reconcile(report, history, now) {
       rows: batch.map(({ code, verdict, forward }) => ({ code, verdict, forward })) }
   })
   const proof = Object.fromEntries(funds.map((f, i) => [f.code, evidence(f, byFund[i])]))
-  const review = { quality: tailQuality(funds, scored, today), records: saved, daily, evidence: proof, byFund, recent: scored.filter(r => r.day === scored.at(-1).day), count: valid.length,
+  const review = { quality: tailQuality(funds, scored, today, version), records: saved, daily, evidence: proof, byFund, recent: scored.filter(r => r.day === scored.at(-1).day), count: valid.length,
     days: new Set(saved.map(r => r.day)).size, mae: average(valid.map(r => r.error)),
     outside: valid.filter(r => r.error > r.band).length, horizons }
   return review
@@ -203,7 +283,7 @@ function remind() {
   const additions = rows.filter(r => r.verdict === 'buy').map(r => ({ code: r.fund.code, amount: r.allocation.suggestedAmount }))
   const referenceGroups = referenceRisk(report.ma500, rows, additions)
   const stress = historicalStress(rows, additions)
-  const result = { source, bookSource, referenceGroups, stress, cachedNavs: report.cachedNavs ?? [], tailQuality: report.review?.quality,
+  const result = { strategyVersion: report.strategyVersion ?? baseline, source, bookSource, referenceGroups, stress, cachedNavs: report.cachedNavs ?? [], tailQuality: report.review?.quality,
     researchSummary: report.researchSummary, ma500: report.ma500, scorecard: report.review?.horizons, latestReview: report.review?.daily?.[0], beijing: stamp(now), session: clock.status, tail, generated: report.pulse.generated,
     cash: book.cashPool, observation: risk && { day: risk.day, regime: risk.regime,
       concentration: risk.concentration, downDays: risk.downDays, worstTogether: risk.worstTogether,

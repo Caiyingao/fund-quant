@@ -67,7 +67,7 @@ jobs:
         run: |
           study=frontend/src/research.json
           cache="$RUNNER_TEMP/fund-quant-research.json"
-          if test -s "$cache" && jq -e --slurpfile baked "$study" '.full.end > $baked[0].full.end and (.full.results|length)==9 and (.timing|length)==9 and (.validation.folds|length)>0 and .dca.end==.full.end and .dca.attribution.strategy!=null and .lossStudy.full.end==.full.end and .deposits.full.end==.full.end and .validation.recovery.full.end==.full.end and .twoYears.full.end==.full.end and (.twoYears.coverage|length)==5 and (.twoYears.full.results|length)==9' "$cache" > /dev/null; then
+          if test -s "$cache" && jq -e --slurpfile baked "$study" '.full.end > $baked[0].full.end and (.full.results|length)==9 and (.timing|length)==9 and (.validation.folds|length)>0 and .dca.end==.full.end and .dca.attribution.strategy!=null and .lossStudy.full.end==.full.end and .deposits.full.end==.full.end and .validation.recovery.full.end==.full.end and .twoYears.full.end==.full.end and (.twoYears.coverage|length)==5 and (.twoYears.full.results|length)==9 and .governance!=null and .overfit!=null and .allocators!=null and .opportunityCost!=null and .extremeStress!=null and .regimeStudy!=null and .sentimentAblation!=null and .analogueStudy!=null' "$cache" > /dev/null; then
             cp "$cache" "$study"
           fi
           hour=$(TZ=Asia/Shanghai date +%H)
@@ -106,6 +106,11 @@ jobs:
         run: |
           node backend/verify-refresh.mjs
           node backend/verify-minute.mjs
+          node backend/verify.mjs
+          node backend/verify-governance.mjs
+          node backend/verify-stage-c.mjs
+          node backend/verify-stage-d.mjs
+          node backend/verify-stage-e.mjs
       - name: Bind the research summary to the built UI
         run: |
           study=frontend/src/research.json
@@ -114,7 +119,10 @@ jobs:
               start: .dca.start, end: .dca.end, attribution: .dca.attribution.strategy,
               commonSpend: .dca.commonSpend, equalSpend: .dca.equalSpend,
               loss: .lossStudy.full, deposits: .deposits.full,
-              minute: ($m[0] | {full, late, rolling, comparison: .diagnostics.comparison, original: .diagnostics.original})
+              governance: (.governance | {activeTradingVersion, activeQuoteVersion, displayValuationVersion}),
+              overfit: (.overfit | {trialsExecuted, pboTwoYears: .pboTwoYears.pbo, pboCommon: .pboCommonWindow.pbo, baseDsr: .dsrByMode.base.dsr}),
+              regime: .regimeStudy.current,
+              minute: ($m[0] | {full, late, rolling, comparison: .diagnostics.comparison, original: .diagnostics.original, tradingAcceptance1445: .stageB.tradingAcceptance1445})
             })' frontend/public/report.json > "$RUNNER_TEMP/review-report.json"
           cp "$RUNNER_TEMP/review-report.json" frontend/public/report.json
       - name: Validate published holdings and prevent credential leaks

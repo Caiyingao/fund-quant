@@ -5,12 +5,21 @@ import { parseBudget, planBuys, type DecisionRow, type Market } from './conditio
 import type { HoldingsFile } from './portfolio'
 import { money, signedMoney, type Ma500 } from './report'
 import { referenceRisk, historicalStress } from './portfolioRisk'
+import { compareAllocators } from './allocator'
+import { runExtremeStressTest } from './stress'
 
 const props = defineProps<{ rows: DecisionRow[]; portfolio: HoldingsFile; market: Market; ma500?: Ma500 | null }>()
 defineEmits<{ select: [code: string] }>()
 const input = ref('')
 const limit = computed(() => parseBudget(input.value))
 const plan = computed(() => limit.value === null ? null : planBuys(props.rows, props.portfolio, props.market, limit.value))
+const allocatorPlans = computed(() => limit.value === null ? [] : compareAllocators(props.rows, props.portfolio, props.market, limit.value))
+const extremeStress = computed(() => {
+  if (!props.rows.length) return null
+  const cashBase = Math.max(props.portfolio.cashPool ?? 0, limit.value ?? 0)
+  const adds = plan.value && !plan.value.blocked ? plan.value.items.filter(i => i.amount > 0).map(i => ({ code: i.code, amount: i.amount })) : []
+  return runExtremeStressTest(props.rows, cashBase, adds, props.ma500)
+})
 const grouped = computed(() => referenceRisk(props.ma500, props.rows,
   plan.value && !plan.value.blocked ? plan.value.items : []))
 const stress = computed(() => historicalStress(props.rows, plan.value?.items))
@@ -82,6 +91,20 @@ const dates = computed(() => [...new Set(props.rows.map(r => r.fund.latest))].jo
           <ChevronRight :size="14" />
         </button>
       </div>
+      <details v-if="allocatorPlans.length">
+        <summary>对比五种分配方案与六情景压力（仅试算）</summary>
+        <div v-for="ap in allocatorPlans" :key="ap.method" class="alt-row">
+          <span>{{ ap.label.replace(/（.*）/, '') }}</span>
+          <span>投 {{ money(ap.totalAllocated) }} · 留 {{ money(ap.remainingCash) }}<template v-if="ap.afterRisk"> · 波动 {{ ap.afterRisk.annVolPct.toFixed(1) }}%</template></span>
+        </div>
+        <template v-if="extremeStress">
+          <p>{{ extremeStress.disclaimer }}</p>
+          <div v-for="sc in extremeStress.scenarios.slice(0, 4)" :key="sc.id" class="alt-row">
+            <span>{{ sc.label }}</span>
+            <span>{{ signedMoney(sc.beforeLossYuan) }} → {{ signedMoney(sc.afterLossYuan) }}</span>
+          </div>
+        </template>
+      </details>
       <details>
         <summary>金额怎么算？</summary>
         <p>输入今天的总上限，包含已有现金池。现金池不够时，差额只作假设资金，不修改持仓。已用现金池和待确认买入占用额度，未登记的买入请自行从预算扣除。</p>
@@ -118,6 +141,7 @@ small { display: block; margin-top: 2px; }
 .risk div { display: flex; flex-wrap: wrap; justify-content: space-between; padding: 6px 0 0; }
 summary { margin-top: 9px; cursor: pointer; }
 details p { margin-top: 6px; }
+.alt-row { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px; padding: 5px 0; border-top: 1px dashed var(--line); font-size: 11.5px; color: var(--soft); }
 @media (max-width: 400px) {
   .planner { padding: 11px; }
   .preset { padding: 0 7px; font-size: 12px; }

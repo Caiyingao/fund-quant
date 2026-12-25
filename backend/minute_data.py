@@ -61,6 +61,17 @@ HK_STOCKS = ("hk01888", "hk06869")
 TIMES = ["14:00", "14:30", "14:40", "14:45", "14:50", "14:55"]
 
 
+def disclosed_hk_symbols(snapshot):
+    found = {
+        sym
+        for qs in (snapshot or {}).get("quarters", {}).values()
+        for q in qs
+        for sym, _ in q.get("holdings", [])
+        if sym.startswith("hk")
+    }
+    return tuple(sorted(found | set(HK_STOCKS)))
+
+
 def references(folder):
     """ETF corporate actions plus an independent, end-labelled bar sample for timestamp checks."""
     import requests
@@ -179,34 +190,84 @@ def hk_quotes(folder, sym):
     return moves, len(checked)
 
 
-def fetch_hk(folder):
+def fetch_hk(folder, snapshot=None):
     import requests
+    from datetime import datetime, timezone
     if folder.resolve().is_relative_to(ROOT):
         raise ValueError("请将原始分钟数据存放在仓库外")
     folder.mkdir(parents=True, exist_ok=True)
-    for sym in HK_STOCKS:
+    symbols = disclosed_hk_symbols(snapshot)
+    manifest_path = folder / "hk-manifest.json"
+    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {"symbols": {}}
+    manifest["downloadedAt"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    for sym in symbols:
+        # Preserve prior archive backup before merging new window
+        arch_path = folder / f"{sym}-archive.json"
+        if arch_path.exists():
+            (folder / f"{sym}-archive.bak.json").write_text(arch_path.read_text())
         chart = f"https://query1.finance.yahoo.com/v8/finance/chart/{int(sym[2:]):04}.HK"
         for suffix, url, params in [
             ("yh", chart, dict(interval="5m", range="60d")),
             ("yh15", chart, dict(interval="15m", range="60d")),
-            ("qq", "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get", {"param": f"{sym},day,,,600,"}),
+            ("yh60", chart, dict(interval="60m", range="730d")),
+            ("qq", "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get", {"param": f"{sym},day,,,640,"}),
         ]:
             response = requests.get(url, params=params, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
             response.raise_for_status()
             response.json()
             (folder / f"{sym}-{suffix}.json").write_bytes(response.content)
-            time.sleep(.5)
-        save_hk(folder, sym)
+            time.sleep(.4)
+        info = save_hk(folder, sym)
+        manifest.setdefault("symbols", {})[sym] = info
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2, allow_nan=False))
 
 
 def save_hk(folder, sym):
+    from datetime import datetime, timedelta
+    from report import TZ
     moves, checked = hk_quotes(folder, sym)
     path = folder / f"{sym}-archive.json"
     archive = json.loads(path.read_text()) if path.exists() else {}
     for day, values in moves.items():
         archive.setdefault(day, {}).update(values)
     path.write_text(json.dumps(archive, allow_nan=False))
-    print(sym, "14:45 核对", checked, "累计交易日", len(archive))
+
+    # Also extract 2-year 60m causal 14:30 closed bar (13:30 start + 60m = 14:30 end, never interpolated)
+    days_2y = []
+    max_diff_1430 = 0.0
+    yh60 = folder / f"{sym}-yh60.json"
+    if yh60.exists():
+        raw60 = json.loads(yh60.read_text())["chart"]["result"][0]
+        daily = json.loads((folder / f"{sym}-qq.json").read_text())["data"][sym]["day"]
+        prior = {b[0]: float(a[2]) for a, b in zip(daily, daily[1:]) if float(a[2]) > 0}
+        q60 = raw60["indicators"]["quote"][0]
+        causal_1430 = {}
+        for stamp, price, volume in zip(raw60.get("timestamp") or [], q60.get("close") or [], q60.get("volume") or []):
+            if not price or not volume or price <= 0 or volume <= 0:
+                continue
+            start = datetime.fromtimestamp(stamp, TZ)
+            end = start + timedelta(minutes=60)
+            if not start.second and end.strftime("%H:%M") == "14:30":
+                d = end.date().isoformat()
+                base = prior.get(d)
+                if base and 0.6 <= price / base <= 1.5:
+                    causal_1430[d] = round((price / base - 1) * 100, 6)
+        overlap = [d for d in causal_1430 if "14:30" in archive.get(d, {})]
+        if overlap:
+            max_diff_1430 = max(abs(causal_1430[d] - archive[d]["14:30"]) for d in overlap)
+        (folder / f"{sym}-causal1430-2y.json").write_text(json.dumps(causal_1430, allow_nan=False))
+        days_2y = sorted(causal_1430)
+
+    exact_days = sorted(archive)
+    print(sym, "14:45 核对", checked, "5m交易日", len(archive), "2y-14:30交易日", len(days_2y))
+    return {
+        "checked1445": checked,
+        "exact5mDays": len(exact_days),
+        "exact5mRange": [exact_days[0], exact_days[-1]] if exact_days else None,
+        "causal1430Days2y": len(days_2y),
+        "causal1430Range2y": [days_2y[0], days_2y[-1]] if days_2y else None,
+        "maxOverlapDiff1430PctPt": round(max_diff_1430, 4),
+    }
 
 
 if __name__ == "__main__":
@@ -218,7 +279,8 @@ if __name__ == "__main__":
     parser.add_argument("--hong-kong", action="store_true")
     args = parser.parse_args()
     if args.hong_kong:
-        fetch_hk(args.folder)
+        snap = json.loads(args.snapshot.read_text()) if args.snapshot.exists() else None
+        fetch_hk(args.folder, snap)
         raise SystemExit(0)
     if args.references:
         references(args.folder)

@@ -9,7 +9,13 @@ import subprocess
 import numpy as np
 
 from intraday import BASKET, FACTORS, fit, assess, window
-from minute_data import TIMES, dates_for, HK_STOCKS
+from minute_data import TIMES, dates_for, HK_STOCKS, disclosed_hk_symbols
+from models import (
+    MODEL_CATALOG,
+    evaluate_implied_exposures,
+    evaluate_manager_drift,
+    evaluate_multi_models_at_1445,
+)
 from report import FUNDS, ROOT, TZ, compute_volatility, compute_episode_state, opendate
 
 # 09:31..11:30, 13:01..15:00. 14:00 is the 180th observation, not the 181st.
@@ -83,7 +89,7 @@ def load_prices(folder, dates):
                         etfDays=sum(all(set(BASKET) <= set(row) for row in m.values()) for m in inputs.values()))
 
 
-def make_path(code, data, dates, inputs, *, adaptive=True):
+def make_path(code, data, dates, inputs, *, adaptive=True, hk_universe=HK_STOCKS):
     rows = {d: (unit, adj) for d, unit, adj in data["nav"][code][1]}
     lower = max("2025-11-06" if code == "024481" else "1900-01-01",
                 opendate[opendate.index(dates[0])-125])
@@ -107,7 +113,7 @@ def make_path(code, data, dates, inputs, *, adaptive=True):
                 for t in TIMES:
                     now = datetime.fromisoformat(day+"T"+t).replace(tzinfo=TZ)
                     ticks = {s: (now, v, past[s].get(yesterday)) for s, v in inputs[day][t].items()
-                             if s in past and (s in HK_STOCKS or yesterday in past[s])}
+                             if s in past and (s in hk_universe or yesterday in past[s])}
                     log = errors[t][-20:]
                     diagnostics = model["diagnostics"].copy()
                     if len(log) >= 10:
@@ -122,9 +128,11 @@ def make_path(code, data, dates, inputs, *, adaptive=True):
             actual = (price / series[-1][1] - 1) * 100
             for t, sample in samples.items():
                 errors[t].append(round(abs(sample[0] - actual), 3))
-            hk_used = bool(model and any(s in HK_STOCKS and s in inputs[day]["14:45"]
+            hk_used = bool(model and any(s in hk_universe and s in inputs[day]["14:45"]
                                          for s, _ in model["top10"]))
-            history[day] = dict(hkUsed=hk_used, prev=yesterday, samples=samples, actual=round(actual, 6),
+            hk_1430 = bool(model and any(s in hk_universe and s in inputs[day]["14:30"]
+                                         for s, _ in model["top10"]))
+            history[day] = dict(hkUsed=hk_used, hk1430Used=hk_1430, prev=yesterday, samples=samples, actual=round(actual, 6),
                                 hybrid=bool(model and model["useHybrid"]),
                                 episodeId=compute_episode_state(series[19:])[0],
                                 volatility=compute_volatility(daily[:i], vols))
@@ -136,9 +144,25 @@ def make_path(code, data, dates, inputs, *, adaptive=True):
     return dict(series=series[19:], history=history)
 
 
-def include_hk(folder, inputs):
+def structured_copy_path(p):
+    return {
+        "series": p["series"],
+        "history": {
+            d: {**h, "samples": {t: list(s) for t, s in h["samples"].items()}}
+            for d, h in p["history"].items()
+        },
+    }
+
+
+def include_hk(folder, inputs, symbols=HK_STOCKS, *, include_causal_1430=False):
     merged = {day: {t: dict(row) for t, row in frames.items()} for day, frames in inputs.items()}
-    for sym in HK_STOCKS:
+    for sym in symbols:
+        if include_causal_1430:
+            c_path = folder / f"{sym}-causal1430-2y.json"
+            if c_path.exists():
+                for day, move in read(c_path).items():
+                    if day in merged and -30 <= move <= 30:
+                        merged[day]["14:30"].setdefault(sym, move)
         path = folder / f"{sym}-archive.json"
         if not path.exists():
             continue
@@ -192,6 +216,126 @@ def prepare(data, folder):
     packet = dict(dates=dates, paths=paths, times=TIMES, diagnostics=diagnostics)
     original = json.loads(replay({**packet, "paths": baseline}))
     diagnostics["original"] = next(row for row in original["full"]["results"] if row["time"] == "14:45")
+
+    # Stage B extensions (Tasks 01, 02, 08 & 14-stock HK manifest / 2y 14:30 causal check)
+    all_hk_syms = disclosed_hk_symbols(data)
+    extended_all_hk = include_hk(folder, inputs, all_hk_syms, include_causal_1430=True)
+    hk_manifest_path = folder / "hk-manifest.json"
+    hk_manifest = read(hk_manifest_path) if hk_manifest_path.exists() else None
+
+    # Compare 14:30 2-year HK causal quotes (60m closed at 14:30) vs mainland-only at 14:30 for 016874 & 007491
+    hk_2y_check = []
+    for hk_code in ("016874", "007491"):
+        p_main = paths[hk_code] if hk_code == "007491" else make_path(hk_code, data, dates, inputs)
+        # Allow all disclosed HK symbols at 14:30 when evaluating 2y 14:30 causal archive
+        p_hk1430 = make_path(hk_code, data, dates, extended_all_hk, hk_universe=set(all_hk_syms))
+        common_1430 = [
+            d for d in p_main["history"]
+            if "14:30" in p_main["history"][d]["samples"] and "14:30" in p_hk1430["history"][d]["samples"]
+            and p_hk1430["history"][d]["hk1430Used"]
+        ]
+        if common_1430:
+            e_m = [abs(p_main["history"][d]["actual"] - p_main["history"][d]["samples"]["14:30"][0]) for d in common_1430]
+            e_h = [abs(p_hk1430["history"][d]["actual"] - p_hk1430["history"][d]["samples"]["14:30"][0]) for d in common_1430]
+            hk_2y_check.append({
+                "code": hk_code,
+                "clock": "14:30",
+                "count": len(common_1430),
+                "start": common_1430[0],
+                "end": common_1430[-1],
+                "mainlandMae": round(mean(e_m), 4),
+                "withHk1430Mae": round(mean(e_h), 4),
+                "mainlandP90": round(float(sorted(e_m)[int(np.ceil(0.9 * len(e_m))) - 1]), 4),
+                "withHk1430P90": round(float(sorted(e_h)[int(np.ceil(0.9 * len(e_h))) - 1]), 4),
+            })
+
+    # Tasks 02 & 08 & 01 across funds
+    drift_reports = {}
+    exposure_reports = {}
+    multi_model_reports = {}
+    hk_presence = {
+        d: {s for s in all_hk_syms if s in extended_all_hk[d]["14:30"] or s in extended_all_hk[d]["14:45"]}
+        for d in dates
+    }
+    for code in FUNDS:
+        rows_map = {d: (unit, adj) for d, unit, adj in data["nav"][code][1]}
+        lower = max("2025-11-06" if code == "024481" else "1900-01-01",
+                    opendate[opendate.index(dates[0]) - 125])
+        daily_rows = [[d, *rows_map[d]] for d in opendate if lower <= d <= dates[-1]]
+        quarters = [] if code in FACTORS else data["quarters"][code]
+        if code not in FACTORS:
+            dr = evaluate_manager_drift(code, daily_rows, quarters, data["prices"], hk_presence)
+            if dr:
+                drift_reports[code] = dr
+            ex = evaluate_implied_exposures(code, daily_rows, data["prices"])
+            if ex:
+                exposure_reports[code] = ex
+        alert_set = set(drift_reports.get(code, {}).get("alertDaysSet", []))
+        src_1445 = {d: (extended_all_hk[d]["14:45"] if code in ("016874", "007491") else inputs[d]["14:45"]) for d in dates}
+        mm = evaluate_multi_models_at_1445(
+            code, daily_rows, dates, src_1445, data["prices"], quarters,
+            FACTORS.get(code, BASKET), alert_set,
+        )
+        multi_model_reports[code] = mm
+
+    # Separate trading simulation acceptance at 14:45 for dynamic selector, weighted ensemble & drift-band widening
+    trading_variants = {}
+    for variant_key, pred_key, band_key in [
+        ("mdl-dyn-sel-v1", "mdl-dyn-sel-v1", "mdl-dyn-sel-v1"),
+        ("mdl-dyn-ens-v1", "mdl-dyn-ens-v1", "mdl-dyn-ens-v1"),
+        ("drift-widen-band", "mdl-qtr-fixed-v1", "mitig-widen-band"),
+    ]:
+        v_paths = {}
+        for code in FUNDS:
+            base_p = structured_copy_path(baseline[code])
+            mm = multi_model_reports[code]
+            preds_map = mm["seriesPreds"].get(pred_key, {})
+            bands_map = mm["seriesBands"].get(band_key, {})
+            for d, h in base_p["history"].items():
+                if d in preds_map and "14:45" in h["samples"]:
+                    old_q = h["samples"]["14:45"][2]
+                    b_use = bands_map.get(d, h["samples"]["14:45"][1])
+                    h["samples"]["14:45"] = [round(preds_map[d], 2), b_use, old_q]
+            v_paths[code] = base_p
+        sim_out = json.loads(replay({**packet, "paths": v_paths}))
+        row_1445 = next(r for r in sim_out["full"]["results"] if r["time"] == "14:45")
+        trading_variants[variant_key] = row_1445
+
+    # Strip bulky daily maps before writing concise research summary JSON
+    compact_models = []
+    for code in FUNDS:
+        mm = {k: v for k, v in multi_model_reports[code].items() if k not in ("seriesPreds", "seriesBands", "actualByDay")}
+        compact_models.append(mm)
+    compact_drift = [
+        {k: v for k, v in drift_reports[c].items() if k != "alertDaysSet"}
+        for c in ("024481", "016874", "007491") if c in drift_reports
+    ]
+    compact_exposures = [exposure_reports[c] for c in ("024481", "016874", "007491") if c in exposure_reports]
+
+    packet["stageB"] = {
+        "catalog": MODEL_CATALOG,
+        "multiModels": compact_models,
+        "tradingAcceptance1445": {
+            "approvedBaseline": diagnostics["original"],
+            "newValuationDirect": None,  # populated after main replay
+            "dynamicSelector": trading_variants["mdl-dyn-sel-v1"],
+            "weightedEnsemble": trading_variants["mdl-dyn-ens-v1"],
+            "driftBandProtected": trading_variants["drift-widen-band"],
+        },
+        "managerDrift": compact_drift,
+        "impliedExposures": compact_exposures,
+        "hkCoverage": {
+            "disclosedSymbols": list(all_hk_syms),
+            "disclosedCount": len(all_hk_syms),
+            "exact5mNote": "免费 5m/15m 窗口覆盖近期约 60 日（14:45 用 14:40 起始完整 5m 柱并与 14:30 起始 15m 柱交叉核对），更早区间保留 14:45 缺失标识绝不插值。",
+            "causal1430Note": "免费 60m 窗口覆盖完整两年（13:30 起始 60m 柱于 14:30 闭合，与 5m 14:30 重叠日零偏差），仅用于 14:30 历史港股因果对照。",
+            "manifestSymbols": {
+                k: {mk: mv for mk, mv in v.items() if mk != "quarters"}
+                for k, v in (hk_manifest or {}).get("symbols", {}).items()
+            },
+            "twoYear1430Comparison": hk_2y_check,
+        },
+    }
     return packet
 
 
@@ -207,7 +351,14 @@ if __name__ == "__main__":
     parser.add_argument("--summary", action="store_true")
     args = parser.parse_args()
     packet = prepare(read(args.snapshot), args.folder)
-    result = replay(packet)
+    stage_b = packet.pop("stageB", None)
+    raw_result = json.loads(replay(packet))
+    if stage_b:
+        stage_b["tradingAcceptance1445"]["newValuationDirect"] = next(
+            r for r in raw_result["full"]["results"] if r["time"] == "14:45"
+        )
+        raw_result["stageB"] = stage_b
+    result = json.dumps(raw_result, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     if args.summary:
         if packet["diagnostics"]["etfDays"] < len(packet["dates"])*0.95:
             raise ValueError("两年分钟覆盖低于 95%，不替换已发布实验")

@@ -48,6 +48,47 @@ for (const p of [...study.funds, full, early, late, flat]) {
 }
 console.log('Verified six-clock coverage, split dates, independent close checks and rolling windows')
 
+if (study.stageB) {
+  const { catalog, multiModels, tradingAcceptance1445, managerDrift, impliedExposures, hkCoverage } = study.stageB
+  assert(catalog.length === 6 && multiModels.length === codes.length)
+  for (const mm of multiModels) {
+    assert(codes.includes(mm.code) && mm.eligibleSessions >= 170 && mm.pairedSessions > 0)
+    assert.equal(mm.approvedTradingModel, 'quote-ridge-v1.0')
+    assert.equal(mm.models.length, 6)
+    for (const m of mm.models) {
+      assert(m.id && m.full && m.paired)
+      for (const w of ['10', '20', '40']) {
+        const rw = m.rolling[w]
+        assert(rw && rw.coverage >= 0 && rw.coverage <= 1)
+        if (rw.count > 0) assert(rw.mae >= 0 && rw.rmse >= rw.mae - 1e-4 && rw.p90 >= 0)
+      }
+    }
+  }
+  assert(tradingAcceptance1445.approvedBaseline.gain > tradingAcceptance1445.newValuationDirect.gain)
+  for (const k of ['approvedBaseline', 'newValuationDirect', 'dynamicSelector', 'weightedEnsemble', 'driftBandProtected']) {
+    const row = tradingAcceptance1445[k]
+    assert(row && row.time === '14:45' && Number.isFinite(row.gain) && row.drawdown <= 0)
+  }
+  assert.deepEqual(managerDrift.map(d => d.code), ['024481', '016874', '007491'])
+  for (const dr of managerDrift) {
+    assert(dr.excludedAnomalies && dr.postAlertErrors['5'] && dr.postAlertErrors['10'] && dr.postAlertErrors['20'])
+    assert(dr.exPostQuarterVerification && dr.exPostQuarterVerification.note.includes('严禁盘中提前使用'))
+  }
+  assert.deepEqual(impliedExposures.map(e => e.code), ['024481', '016874', '007491'])
+  for (const ex of impliedExposures) {
+    assert(ex.disclaimer.includes('模型推测暴露') && ex.disclaimer.includes('非实际持仓仓位'))
+    assert(ex.unexplainedSharePct >= 0 && ex.unexplainedSharePct <= 100)
+    for (const m of ['nnls', 'elastic_net', 'current_ridge']) {
+      for (const w of ['20', '40', '60']) {
+        assert(ex.methods[m][w].oosMae >= 0 && ex.methods[m][w].exposures.length === 6)
+      }
+    }
+    assert(ex.methods.kalman.stateSpace.oosMae >= 0 && ex.methods.kalman.stateSpace.exposures.every(f => f.ci90.length === 2))
+  }
+  assert(hkCoverage.disclosedCount >= 14 && hkCoverage.twoYear1430Comparison.length >= 1)
+  console.log('Verified Stage B: 6 versioned models (10/20/40d), CUSUM drift audit, 4-method implied exposures & 14-stock HK archive')
+}
+
 const day = '2026-12-25', latest = '2026-12-24'
 const at = t => Date.parse(day + 'T' + t + ':00+08:00')
 const report = { generated: latest, funds: codes.map(code => ({ code, latest, forDay: day })),

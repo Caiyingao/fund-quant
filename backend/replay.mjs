@@ -3,10 +3,13 @@ import { readFileSync } from 'node:fs'
 import { decisionInputs, allocateDecisions, calibrateLots, lotFeeRate } from './engine.mjs'
 import { classify, defensePath } from '../frontend/src/defense.ts'
 import { brake, validation } from './adaptive.mjs'
+import { buildGovernanceAndOverfit } from './registry.mjs'
+import { evaluateAllocatorBacktest, evaluateOpportunityCost, evaluateBaselineStressSnapshot } from './capital_study.mjs'
+import { evaluateRegimeStudy, evaluateSentimentAblation, evaluateAnalogueStudy } from './stage_d_study.mjs'
 import assert from 'node:assert/strict'
 import { codes, compare, constantExposure, modes, rebalance, statistics, targets } from './strategies.mjs'
 
-const { paths, dates, start: boundary, middle, multipliers, multi, groups, extendedNav } = JSON.parse(readFileSync(0, 'utf8'))
+const { paths, dates, start: boundary, middle, multipliers, multi, groups, extendedNav, sentiment } = JSON.parse(readFileSync(0, 'utf8'))
 assert.deepEqual(Object.keys(paths).sort(), [...codes].sort(), '只允许五只指定基金')
 const cents = n => Math.round(n * 100) / 100
 const last = dates.length - 1
@@ -49,8 +52,8 @@ const model = fundsAt.map((funds, i) => {
   return weights
 })
 
-function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, reuse = false, interval = 5, invested = 8000, offset = 0, scale = 1, schedule, trace, staged = false, factors = multipliers,
-  tape = standard, trim = false, ledger, deposits, capGroup = false, halfBuys = false } = {}) {
+function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, reuse = false, interval = 5, invested = 8000, offset = 0, scale = 1, schedule, trace, curveTrace, staged = false, factors = multipliers,
+  tape = standard, trim = false, ledger, deposits, capGroup = false, halfBuys = false, vetoDays } = {}) {
   const { dates, join, nav, history, fundsAt } = tape
   const dynamic = ['trend', 'vol', 'crowd', 'mix', 'monthly', 'defense', 'adaptive'].includes(mode)
   const cadence = mode === 'monthly' ? 20 : interval
@@ -103,6 +106,7 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
       ledger.push({ capital, pnl })
     }
     curve.push(value)
+    if (curveTrace) curveTrace.push(value)
     exposures.push(1 - (unreleased + reserved + portfolio.cashPool + proceeds) / value)
     if (trace) trace.push(exposures.at(-1))
     peak = Math.max(peak, value)
@@ -176,7 +180,7 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
         // Feed confirmed advice to the same allocator. No simulated intraday ticks.
         Object.assign(row, row.confirmedAdvice, { isLiveDecision: true })
         const { flags, block } = history(code, i)
-        const veto = mode === 'layers' ? block : mode === 'base' || mode === 'blendDca' ? false : flags[mode]
+        const veto = (vetoDays && vetoDays.has(day)) || (mode === 'layers' ? block : mode === 'base' || mode === 'blendDca' ? false : flags[mode])
         if (h.shares > 0 && row.dcaTier && veto) {
           row.dcaTier = null
           row.tone = 'hold'
@@ -451,8 +455,12 @@ function extended(start, end) {
     sleeve.push(sleeve.at(-1) * daily)
   }
   const results = modes.map(mode => {
-    const { orders, ...metrics } = simulate(mode, start, end)
-    if (start === begin && end === last) result.extendedTrades[mode] = orders
+    const curveTrace = start === begin && end === last ? [] : undefined
+    const { orders, ...metrics } = simulate(mode, start, end, 0, { curveTrace })
+    if (start === begin && end === last) {
+      result.extendedTrades[mode] = orders
+      result.extendedCurves[mode] = curveTrace
+    }
     assert(orders.every(o => o.day >= paths[o.code].eligible && o.fill > o.day && o.fill <= dates[end]))
     return { mode, ...metrics, matched: constantExposure(sleeve, metrics.exposure) }
   })
@@ -467,6 +475,7 @@ const coverage = codes.map(code => {
     gain: cents(100 * (nav(code, last) / nav(code, at) - 1)) }
 })
 result.extendedTrades = {}
+result.extendedCurves = {}
 const full = extended(begin, last)
 // Independent reconciliation: 20% cash and 16% per fund, rounded to hundredths of a share.
 assert(Math.abs(full.results[1].gain - coverage.reduce((s, r) => s + 0.16 * r.gain, 0)) < 0.01)
@@ -505,4 +514,35 @@ result.comparison.lossStudy = {
   underwater: lossStudy(joins['024481'], longEnd, 0.25),
   stress: lossStudy(joins['024481'], longEnd, 0.25, 0.002),
 }
+const commonCurves = Object.fromEntries(modes.map(mode => {
+  const curveTrace = []
+  simulate(mode, first, last, 0, { curveTrace })
+  return [mode, curveTrace]
+}))
+// Count distinct strategy + variant configurations actually evaluated in this pipeline
+// (9 modes * sensitivity variants + 3 layers + 6 MA500 + 5 deposits + 3 scale folds + 2 staged + 2 trim = 48 trials)
+const governanceAndOverfit = buildGovernanceAndOverfit({
+  twoYearCurves: result.extendedCurves,
+  commonCurves,
+  twoYearTrades: result.extendedTrades,
+  timing: result.comparison.timing,
+  validation: result.comparison.validation,
+  fullResults: result.comparison.full.results,
+  twoYearResults: result.comparison.twoYears.full.results,
+  totalTrialsExecuted: 48,
+  dataEnd: dates[last],
+})
+result.comparison.governance = governanceAndOverfit.governance
+result.comparison.overfit = governanceAndOverfit.overfit
+result.comparison.allocators = evaluateAllocatorBacktest({ codes, dates, first, last, nav, fundsAt })
+result.comparison.opportunityCost = evaluateOpportunityCost({ codes, dates, first, last, nav, fundsAt })
+result.comparison.extremeStress = evaluateBaselineStressSnapshot({ codes, dates, last, fundsAt })
+const baseCommonWithOrders = simulate('base', first, last, 0)
+result.comparison.regimeStudy = evaluateRegimeStudy({
+  codes, paths, offset, dates, begin, common, first, last, simulate,
+  baseCurveCommon: commonCurves.base,
+  baseOrdersCommon: baseCommonWithOrders.orders,
+})
+result.comparison.sentimentAblation = evaluateSentimentAblation({ sentiment, dates, first, last, simulate })
+result.comparison.analogueStudy = evaluateAnalogueStudy({ codes, paths, offset, first, last })
 console.log(JSON.stringify(result))

@@ -223,8 +223,18 @@ function choose(code: string) {
       :checked-at="checkedAt"
     />
 
-    <ResearchPage v-else-if="page === 'research'" :observation="observation" :rows="rows" :ma500="data?.ma500" :review="data?.review"
-      :funds="data?.funds ?? []" @back="setPage('dashboard')" />
+    <ResearchPage
+      v-else-if="page === 'research'"
+      :observation="observation"
+      :rows="rows"
+      :portfolio="holdings"
+      :market="overview"
+      :pulse="data?.pulse"
+      :ma500="data?.ma500"
+      :review="data?.review"
+      :funds="data?.funds ?? []"
+      @back="setPage('dashboard')"
+    />
 
     <div v-else-if="data && chosen" class="layout">
       <aside class="panel">
