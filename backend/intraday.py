@@ -730,7 +730,7 @@ def local_tail(report, clock=lambda: datetime.now(TZ), fetch=quotes):
     for fund, old in zip(funds, pulse["funds"]):
         item, _ = assess(fund, models.get(fund["code"]), prices, ticks, now, "尾盘")
         mark_valuation(item, fund, valuations.get(fund["code"]), prices, ticks, now, "尾盘")
-        for key in ("history", "tailMAE", "risk"):
+        for key in ("history", "tailMAE", "risk", "driftMonitor"):
             item[key] = old.get(key)
         for stock in (item["risk"] or {}).get("stocks", []):
             stock.pop("live", None)
@@ -739,6 +739,14 @@ def local_tail(report, clock=lambda: datetime.now(TZ), fetch=quotes):
         rows.append(item)
     return dict(base=report["generated"], day=day, generated=now.isoformat(timespec="seconds"),
                 session="尾盘", funds=rows, source="local")
+
+
+def tail_wait(now, schedule):
+    # Late cron jobs are interchangeable. Never stall interactive releases.
+    if not schedule or now.date().isoformat() not in opendate:
+        return 0
+    delay = (now.replace(hour=14, minute=45, second=15, microsecond=0) - now).total_seconds()
+    return delay if 0 < delay <= 50 * 60 + 15 else 0
 
 
 def publish():
@@ -782,10 +790,10 @@ def publish():
                 valuations[code] = candidate
 
     now = datetime.now(TZ)
-    if os.getenv("SCHEDULE") == "7,20 6 * * 1-5" and now.date().isoformat() in opendate:
-        delay = (now.replace(hour=14, minute=45, second=15, microsecond=0) - now).total_seconds()
-        if 0 < delay <= 39 * 60:
-            time.sleep(delay)
+    delay = tail_wait(now, os.getenv("SCHEDULE"))
+    if delay:
+        print(f"按实际到达时间预热，等待 {delay:.0f} 秒再取价", flush=True)
+        time.sleep(delay)
     ticks, now, attempts = sample_quotes(all_symbols, models)
     day = now.date().isoformat()
     session = window(now)

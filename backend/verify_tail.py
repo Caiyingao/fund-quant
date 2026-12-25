@@ -126,3 +126,12 @@ with TemporaryDirectory() as tmp:
         else:
             raise AssertionError("reused stale or wrong-fund NAV")
 print("Verified timestamp rejection, rate limit, no mixed batches and NAV cache isolation")
+
+from intraday import tail_wait
+for hr, minute in [(13, 55), (14, 4), (14, 44), (14, 45)]:
+    start = now.replace(hour=hr, minute=minute)
+    assert start + timedelta(seconds=tail_wait(start, "17 0 * * 1-5")) == now.replace(minute=45, second=15)
+    assert not tail_wait(start, "")
+for hr, minute in [(13, 54), (14, 46), (15, 0)]:
+    assert not tail_wait(now.replace(hour=hr, minute=minute), "7,20 6 * * 1-5")
+assert not tail_wait(now.replace(day=26, minute=20), "7,20 6 * * 1-5")

@@ -238,6 +238,7 @@ export interface DeliveryStats {
 }
 
 export interface FrozenSnapshotRecord {
+  displayMove?: number | null
   day: string
   at: string
   code: string

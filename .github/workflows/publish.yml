@@ -4,13 +4,14 @@ on:
     branches: [main]
   workflow_dispatch:
   schedule:
-    # Beijing 08:17, 09:45, 10:30, 11:15, 13:10, 13:47, 14:07 and 14:20 (preheat for 14:45), 15:15, 22:30.
+    # Beijing 08:17, 09:45, 10:30, 11:15, 13:10, 13:47, 13:56, 14:07 and 14:20 (preheat for 14:45), 15:15, 22:30.
     - cron: '45 1 * * 1-5'
     - cron: '15 3,7 * * 1-5'
     - cron: '10 5 * * 1-5'
     - cron: '17 0 * * 1-5'
     - cron: '30 2,14 * * 1-5'
     - cron: '7,20 6 * * 1-5'
+    - cron: '56 5 * * 1-5'  # 13:56 Beijing standby
     - cron: '47 5 * * 1-5'
 
 permissions:
@@ -23,7 +24,7 @@ concurrency:
 jobs:
   report:
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v7
         with:
@@ -101,7 +102,17 @@ jobs:
       - name: Check independent tail refresh without network
         run: python backend/verify_tail.py
       - name: Record first closing-session decisions and evaluate matured signals
+        id: audit
         run: node backend/audit.mjs --publish
+      - name: Archive frozen decision history independently of Pages and cache
+        if: steps.audit.outputs.archive == 'yes'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: tail-ledger-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fund-quant-review.json
+          retention-days: 90
+          if-no-files-found: error
       - name: Check rate limits and stale estimate isolation offline
         run: |
           node backend/verify-refresh.mjs
@@ -111,6 +122,7 @@ jobs:
           node backend/verify-stage-c.mjs
           node backend/verify-stage-d.mjs
           node backend/verify-stage-e.mjs
+          node backend/verify-forward.mjs
       - name: Bind the research summary to the built UI
         run: |
           study=frontend/src/research.json

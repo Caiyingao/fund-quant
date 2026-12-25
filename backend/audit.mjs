@@ -1,6 +1,6 @@
 // Node 24. The daily reminder reads the same decisions as the dashboard.
 // Only the Actions publishing step appends to the historical research ledger.
-import { readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { appendFileSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { dirname, join } from 'node:path'
@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import { market, buildAllDecisions, parsePortfolio, validateReport } from './engine.mjs'
 import { codes } from './strategies.mjs'
 import { observe, referenceRisk, historicalStress } from '../frontend/src/portfolioRisk.ts'
+import { health, executionReview } from '../frontend/src/forward.ts'
 import { classify, defenseReview } from '../frontend/src/defense.ts'
 
 const site = 'https://caiyingao.github.io/fund-quant/report.json'
@@ -156,6 +157,7 @@ export function reconcile(report, history, now) {
     seen.add(key)
     records.push({
       day, at, code, move, band, verdict, version: id,
+      displayMove: Number.isFinite(entry.displayMove) ? entry.displayMove : null,
       quoteSource: typeof entry.quoteSource === 'string' ? entry.quoteSource : 'actions',
       quoteTime: typeof entry.quoteTime === 'string' ? entry.quoteTime : null,
       calcTime: typeof entry.calcTime === 'string' ? entry.calcTime : `${day}T${at}+08:00`,
@@ -175,6 +177,7 @@ export function reconcile(report, history, now) {
     for (const r of rows) {
       const { snapshot: s, isLiveDecision: valid, verdict } = r
       records.push({ day: pulse.day, at: stamp(Date.parse(pulse.generated)).slice(11), code: r.fund.code,
+        displayMove: valid && Number.isFinite(s.valuation?.move) ? s.valuation.move : null,
         move: valid ? r.estMove : null, band: valid ? s.band : null, verdict, version,
         quoteSource: s.quoteSource ?? s.source ?? source, quoteTime: valid ? s.asOf : null,
         calcTime: pulse.generated, quality: ['较高', '中', '低'].includes(s.quality) ? s.quality : '未知',
@@ -283,7 +286,8 @@ function remind() {
   const additions = rows.filter(r => r.verdict === 'buy').map(r => ({ code: r.fund.code, amount: r.allocation.suggestedAmount }))
   const referenceGroups = referenceRisk(report.ma500, rows, additions)
   const stress = historicalStress(rows, additions)
-  const result = { strategyVersion: report.strategyVersion ?? baseline, source, bookSource, referenceGroups, stress, cachedNavs: report.cachedNavs ?? [], tailQuality: report.review?.quality,
+  const result = { monitoring: health(report.funds, report.review, report.pulse),
+    executionReview: executionReview(report.funds, book).slice(0, 5), strategyVersion: report.strategyVersion ?? baseline, source, bookSource, referenceGroups, stress, cachedNavs: report.cachedNavs ?? [], tailQuality: report.review?.quality,
     researchSummary: report.researchSummary, ma500: report.ma500, scorecard: report.review?.horizons, latestReview: report.review?.daily?.[0], beijing: stamp(now), session: clock.status, tail, generated: report.pulse.generated,
     cash: book.cashPool, observation: risk && { day: risk.day, regime: risk.regime,
       concentration: risk.concentration, downDays: risk.downDays, worstTogether: risk.worstTogether,
@@ -362,7 +366,14 @@ function publish() {
     : Object.fromEntries((older?.pulse?.funds ?? []).map(f => [f.code, { ...f.lastEstimate, latest: f.latest, advice: f.lastAdvice, close: f.closeEstimate }]))
   writeFileSync(estimates, JSON.stringify(rememberEstimates(report, previous, Date.now())))
   report.review = reconcile(report, history, Date.now())
-  writeFileSync(cache, JSON.stringify(report.review.records))
+  const frozen = report.review.records
+  if (process.env.GITHUB_OUTPUT && frozen.some(r => r.calcTime === report.pulse.generated)) {
+    appendFileSync(process.env.GITHUB_OUTPUT, 'archive=yes\n')
+  }
+  if (report.pulse.session === '尾盘' && !frozen.some(r => r.day === report.pulse.day)) {
+    console.warn('::warning::尾盘没有有效信号，未冻结记录')
+  }
+  writeFileSync(cache, JSON.stringify(frozen))
   writeFileSync(path, JSON.stringify(report))
   console.log('尾盘快照天数', report.review.days, '已核对估值', report.review.count)
 }

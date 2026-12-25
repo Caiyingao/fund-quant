@@ -16,6 +16,7 @@ export interface PendingOrder {
 }
 
 export interface HoldingsFileEntry {
+  executions?: { day: string; side: 'buy' | 'sell'; amount: number; shares: number }[]
   amount: number
   returnPct: number
   extraCash: number
@@ -267,6 +268,9 @@ export function parsePortfolio(raw: unknown): HoldingsFile {
           typeof ep.addDone === 'boolean' && (!ep.lastBuyDay || validDay(ep.lastBuyDay)))) &&
         (!pending || (['buy', 'sell'].includes(pending.side) && validDay(pending.day) &&
           nonnegative(pending.amount) && pending.amount > 0 && [null, 'strong', 'stable'].includes(pending.tier))) &&
+        (entry.executions === undefined || (Array.isArray(entry.executions) && entry.executions.every(t =>
+          t && validDay(t.day) && ['buy', 'sell'].includes(t.side) && nonnegative(t.amount) && t.amount > 0 &&
+          nonnegative(t.shares) && t.shares > 0))) &&
         Array.isArray(entry.lots) && (!entry.amount || entry.lots.length > 0) &&
         entry.lots.every(l => nonnegative(l.shares) && l.shares >= 0.01 && nonnegative(l.cost) &&
           (l.confirmDate === null ? !!l.heldBy && validDay(l.heldBy) : validDay(l.confirmDate)))

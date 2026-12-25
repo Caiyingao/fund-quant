@@ -11,6 +11,7 @@ import Ma500Panel from './Ma500Panel.vue'
 import type { DecisionRow, Market } from './conditions'
 import type { HoldingsFile } from './portfolio'
 import type { Pulse } from './report'
+import ForwardLab from './ForwardLab.vue'
 import ForwardReview from './ForwardReview.vue'
 import StrategyStudy from './StrategyStudy.vue'
 import ModelRegistryPanel from './ModelRegistryPanel.vue'
@@ -144,6 +145,7 @@ const number = (n: number | null, percent = false) => n === null ? '—' :
       <ModelRegistryPanel v-if="visible('模型版本')" />
       <AllocationStressPanel v-if="visible('资金分配')" :rows="rows" :portfolio="portfolio" :market="market" :ma500="ma500" />
       <DepositStudy v-if="visible('不定额加仓')" />
+      <ForwardLab v-if="visible('决策复盘')" :funds="funds" :portfolio="portfolio" :pulse="pulse" :review="review" />
       <ForwardReview v-if="visible('决策复盘')" :funds="funds" :review="review" />
       <AttributionReviewPanel v-if="visible('收益归因')" :funds="funds" :pulse="pulse" :review="review" :portfolio="portfolio" />
       <StrategyStudy v-if="visible('九策略')" />

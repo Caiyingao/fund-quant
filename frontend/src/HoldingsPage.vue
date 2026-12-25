@@ -160,7 +160,7 @@ async function saveEntry(entry?: HoldingsFileEntry, pool = Number(cashPoolInput.
     return false
   }
   const funds = { ...props.portfolio?.funds }
-  if (entry) funds[fund.value.code] = entry
+  if (entry) funds[fund.value.code] = { executions: funds[fund.value.code].executions, ...entry }
   const poolDraws = [...(props.portfolio?.poolDraws ?? [])]
   if (draw > 0) poolDraws.push({ day: beijingDay(), amount: draw })
   for (const f of props.funds) {
@@ -235,6 +235,8 @@ async function confirmOrder() {
   const draw = buy ? Math.min(pool, amount) : 0
   if (buy && amount > pool && !window.confirm('本次需从现金池外追加 ' + money(amount - pool) + '，确认按实际成交记录入账？')) return
   if (await saveEntry({
+    executions: [...(props.portfolio.funds[fund.value.code].executions ?? []),
+      { day: d.confirmDay, side: order.side, amount, shares }],
     amount: value,
     returnPct: cost > 0 ? cents((value / cost - 1) * 100) : 0,
     lots,
@@ -420,6 +422,7 @@ function chooseMode(key: typeof modes[number]['key']) {
           <label><span>确认日</span><input v-model="draft.confirmDay" type="date" :min="pending.day" :max="beijingDay()" /></label>
         </div>
         <p class="hint">{{ pending.side === 'buy' ? '确认时优先扣减现金池，不足部分视作外部新增投入。' : '按实际份额扣减，赎回款不自动转入现金池。' }}</p>
+        <p class="hint">确认后会在公开账本中保留日期、方向、实际金额和份额，用于交易复盘。卖出请填扣费后到账金额。</p>
         <button type="button" class="primary" :disabled="blocked" @click="confirmOrder">确认份额入账</button>
         <button type="button" class="secondary" :disabled="blocked" @click="cancelPending">撤销待确认记录</button>
       </div>
