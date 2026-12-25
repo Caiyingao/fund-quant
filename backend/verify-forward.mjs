@@ -25,12 +25,14 @@ for (const [k, p] of run.periods.entries()) {
 const f = flat[0]
 const book = structuredClone(portfolio)
 const entry = book.funds[f.code]
-entry.executions = [{day:f.series[0][0],side:'buy',shares:110,amount:100},
-  {day:f.series[0][0],side:'sell',shares:100,amount:90},
+entry.executions = [{day:f.series[1][0],pricing:f.series[0][0],side:'buy',shares:110,amount:100},
+  {day:f.series[1][0],pricing:f.series[0][0],side:'sell',shares:100,amount:90},
   {day:f.latest,side:'buy',shares:1,amount:1}]
 const events = executionReview(flat, parsePortfolio(book)).filter(t=>t.code===f.code)
 assert.deepEqual(events.map(x=>x.delta),[null,10,-10])
 assert.equal(events[1].vsEqual,10)
+delete entry.executions[0].pricing
+assert.equal(executionReview(flat,parsePortfolio(book)).find(t=>t.amount===100).delta,null)
 entry.executions[0].amount=-1
 assert.throws(()=>parsePortfolio(book))
 const records = Array.from({length:11},()=>({code:f.code,version:'trade-v1.0',move:2,displayMove:1,actual:1,band:0.5}))

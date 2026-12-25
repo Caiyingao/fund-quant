@@ -35,8 +35,8 @@ const latest = computed(() => props.review?.daily?.[0])
     <h3>实际交易与不操作对照</h3>
     <p>仅统计新版记账中已确认的交易。以确认日起第 20 个交易日的份额价值对比实际金额，卖出按保留到账现金计算。正值代表该笔操作相对不动更有利。</p>
     <p v-if="!trades.length">尚无确认记录。历史持仓、校准和待确认订单不补作成交。</p>
-    <p v-for="(r,i) in trades" :key="i">{{ r.day }} · {{ shortNames[r.code] }} · {{ r.side === 'buy' ? '买' : '卖' }} {{ money(r.amount) }} · {{ r.delta === null ? '等待完整净值' : r.end + ' 对照 ' + signedMoney(r.delta) }}<template v-if="r.vsEqual !== null"> · 相比同日等额分投五基 {{ signedMoney(r.vsEqual) }}</template></p>
-    <h3>滚动样本外模拟</h3>
+    <p v-for="(r,i) in trades" :key="i">{{ r.pricing ?? r.day }} · {{ shortNames[r.code] }} · {{ r.side === 'buy' ? '买' : '卖' }} {{ money(r.amount) }} · {{ !r.pricing ? '旧记录未标计价日' : r.delta === null ? '等待完整净值' : r.end + ' 对照 ' + signedMoney(r.delta) }}<template v-if="r.vsEqual !== null"> · 相比同日等额分投五基 {{ signedMoney(r.vsEqual) }}</template></p>
+    <h3>简化对照 · 滚动样本外模拟</h3>
     <template v-if="study">
       <p>{{ study.start }} 至 {{ study.end }} · {{ study.folds }} 个独立计息区间，末尾 {{ study.unused }} 天未满一段。</p>
       <div class="overview">

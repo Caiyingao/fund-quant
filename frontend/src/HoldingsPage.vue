@@ -36,6 +36,8 @@ interface FundDraft {
   extraCash: string
   quickAmount: Record<'buy' | 'sell', string>
   confirmedShares: string
+  pricing: string
+  paid: string
   confirmDay: string
   calibratedShares: string
   openingDay: string
@@ -87,6 +89,8 @@ function syncDrafts() {
       extraCash: h.extraCash > 0 ? h.extraCash.toFixed(2) : '0',
       quickAmount: prev?.quickAmount ?? { buy: '', sell: '' },
       confirmedShares: prev?.confirmedShares ?? '',
+      pricing: prev?.pricing ?? '',
+      paid: prev?.paid ?? '',
       confirmDay: prev?.confirmDay ?? '',
       calibratedShares: h.shares.toFixed(2),
       openingDay: '',
@@ -220,6 +224,8 @@ async function confirmOrder() {
   if (!buy && shares > h.shares) return showToast('减仓份额超过持仓，请核对')
   const nextShares = cents(h.shares + (buy ? shares : -shares))
   const cost = buy ? cents(h.cost + amount) : cents(h.cost * nextShares / h.shares)
+  if (!validDay(d.pricing) || d.pricing < order.day || d.pricing > d.confirmDay) return showToast('请按成交记录核对计价日，应在申请和确认日之间')
+  if (!buy && d.paid && (!validDay(d.paid) || d.paid < d.confirmDay)) return showToast('到账日不能早于确认日')
   const lots = calibrateLots(h.lots, d.confirmDay, nextShares, cost)
   const episode = { ...h.episode }
   if (buy) {
@@ -236,7 +242,7 @@ async function confirmOrder() {
   if (buy && amount > pool && !window.confirm('本次需从现金池外追加 ' + money(amount - pool) + '，确认按实际成交记录入账？')) return
   if (await saveEntry({
     executions: [...(props.portfolio.funds[fund.value.code].executions ?? []),
-      { day: d.confirmDay, side: order.side, amount, shares }],
+      { day: d.confirmDay, applied: order.day, pricing: d.pricing, paid: !buy && d.paid || undefined, side: order.side, amount, shares }],
     amount: value,
     returnPct: cost > 0 ? cents((value / cost - 1) * 100) : 0,
     lots,
@@ -247,6 +253,8 @@ async function confirmOrder() {
     halfDone: nextShares > 0 && (h.halfDone || (!buy && h.armed && shares >= h.shares * 0.3)),
   }, pool - draw, draw)) {
     draft.value.confirmedShares = ''
+    draft.value.pricing = ''
+    draft.value.paid = ''
     draft.value.confirmDay = ''
     d.quickAmount[order.side] = ''
     showToast('已按确认份额更新 GitHub 持仓')
@@ -419,6 +427,8 @@ function chooseMode(key: typeof modes[number]['key']) {
         <div class="fields">
           <label><span>实际金额（元）</span><input v-model="draft.quickAmount[pending.side]" type="number" min="0" step="0.01" inputmode="decimal" :placeholder="String(pending.amount)" /></label>
           <label><span>实际确认份额</span><input v-model="draft.confirmedShares" type="number" min="0" step="0.01" inputmode="decimal" placeholder="按成交记录填写" /></label>
+          <label><span>净值计价日</span><input v-model="draft.pricing" type="date" :min="pending.day" :max="draft.confirmDay || beijingDay()" /></label>
+          <label v-if="pending.side === 'sell'"><span>到账日（可选）</span><input v-model="draft.paid" type="date" :min="draft.confirmDay || pending.day" :max="beijingDay()" /></label>
           <label><span>确认日</span><input v-model="draft.confirmDay" type="date" :min="pending.day" :max="beijingDay()" /></label>
         </div>
         <p class="hint">{{ pending.side === 'buy' ? '确认时优先扣减现金池，不足部分视作外部新增投入。' : '按实际份额扣减，赎回款不自动转入现金池。' }}</p>

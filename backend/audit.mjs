@@ -1,5 +1,6 @@
 // Node 24. The daily reminder reads the same decisions as the dashboard.
 // Only the Actions publishing step appends to the historical research ledger.
+import { homedir } from 'node:os'
 import { appendFileSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -275,9 +276,30 @@ export function verifiedBook(run = execFileSync, read = fetchJson) {
 }
 
 function remind() {
-  const report = fetchJson(site)
+  const dir = join(homedir(), 'Library/Application Support/FundQuant')
+  let report, offline = false
+  try { report = fetchJson(site) }
+  catch {
+    report = JSON.parse(readFileSync(join(dir,'base.json')))
+    offline = true
+  }
   validateReport(report)
-  const source = refreshTail(report, Date.now())
+  let source = offline ? 'Mac 缓存基准' : 'Pages'
+  const backup = join(dir,'tail.json')
+  if (market(report.pulse,Date.now(),false).live.length < 5 && existsSync(backup)) {
+    try {
+      const local = JSON.parse(readFileSync(backup))
+      if (local.source==='local' && local.base===report.generated &&
+          local.funds.every((r,i)=>r.code===codes[i] && r.latest===report.funds[i].latest &&
+            r.asOf>=stamp(Date.now()).slice(0,10)+'T14:45') &&
+          market(local,Date.now(),false).live.length===5) {
+        report.pulse=local
+        source='Mac 独立采样'
+      }
+    } catch { console.error('跳过不可用的本机采样') }
+  }
+  const fallback = refreshTail(report, Date.now())
+  if (fallback !== 'Pages') source = fallback
   const { book, bookSource } = verifiedBook()
   const now = Date.now()
   const { rows, tail, clock } = evaluate(report, book, now)
@@ -286,7 +308,9 @@ function remind() {
   const additions = rows.filter(r => r.verdict === 'buy').map(r => ({ code: r.fund.code, amount: r.allocation.suggestedAmount }))
   const referenceGroups = referenceRisk(report.ma500, rows, additions)
   const stress = historicalStress(rows, additions)
-  const result = { monitoring: health(report.funds, report.review, report.pulse),
+  const arena = report.review?.arena
+  const result = { competition: arena && {day:arena.day, forward:arena.forward, breadth:arena.breadth,
+    gates:arena.forecasts.map(f=>({days:f.days,accepted:!!f.values}))}, monitoring: health(report.funds, report.review, report.pulse),
     executionReview: executionReview(report.funds, book).slice(0, 5), strategyVersion: report.strategyVersion ?? baseline, source, bookSource, referenceGroups, stress, cachedNavs: report.cachedNavs ?? [], tailQuality: report.review?.quality,
     researchSummary: report.researchSummary, ma500: report.ma500, scorecard: report.review?.horizons, latestReview: report.review?.daily?.[0], beijing: stamp(now), session: clock.status, tail, generated: report.pulse.generated,
     cash: book.cashPool, observation: risk && { day: risk.day, regime: risk.regime,

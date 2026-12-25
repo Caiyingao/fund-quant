@@ -261,7 +261,20 @@ export interface FrozenSnapshotRecord {
   forward?: (number | null)[]
 }
 
+interface ContestRow {
+  name: string; gain: number; dd: number; loss: number; turn: number; buys: number; usage: number
+  value: number; fees: number; trades: number; breakEven: string | null; stress?: number[]
+}
+export interface Arena {
+  coverage: number
+  start: string; day: string; rows: ContestRow[]
+  forecasts: { days: number; brier?: number; baseline?: number; values: number[] | null; median?: number[] | null }[]
+  breadth: null | { n: number; rising: number; above: number; limit: number; lows: number
+    volume: number | null; dispersion: number; margin: number | null; basis: number | null }
+  forward: { start: string; days: number; missed: number; rows: ContestRow[] }
+}
 export interface SignalReview {
+  arena?: Arena
   quality?: { end: string | null; sessions: number; complete: number; byCutoff: number; count: number
     missing: number; mae: number | null; bias: number | null; p90: number | null; outside: number
     delivery?: DeliveryStats }

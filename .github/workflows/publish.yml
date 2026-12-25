@@ -15,6 +15,7 @@ on:
     - cron: '47 5 * * 1-5'
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -57,6 +58,7 @@ jobs:
       - uses: actions/cache@v5
         with:
           path: |
+            ${{ runner.temp }}/fund-quant-arena.json
             ${{ runner.temp }}/fund-quant-review.json
             ${{ runner.temp }}/fund-quant-estimates.json
             ${{ runner.temp }}/fund-quant-research.json
@@ -104,6 +106,33 @@ jobs:
       - name: Record first closing-session decisions and evaluate matured signals
         id: audit
         run: node backend/audit.mjs --publish
+      - name: Recover research accounts on cache miss
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          file="$RUNNER_TEMP/fund-quant-arena.json"
+          if ! test -s "$file"; then
+            archive=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" --jq '[.artifacts[] | select(.expired == false and (.name | startswith("arena-ledger-")) and .workflow_run.head_branch == "main" and .workflow_run.head_repository_id == .workflow_run.repository_id)][0].id // empty') || exit 0
+            if test -n "$archive"; then
+              gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$archive/zip" > "$RUNNER_TEMP/accounts.zip"
+              unzip -p "$RUNNER_TEMP/accounts.zip" fund-quant-arena.json > "$file"
+            fi
+          fi
+        continue-on-error: true
+      - name: Advance five-fund research accounts at most once per NAV
+        id: arena
+        run: |
+          if ! node backend/arena.mjs; then
+            echo "::warning::Strategy lab unavailable, keeping official decisions"
+          fi
+      - name: Archive independent simulation accounts
+        if: steps.arena.outputs.advanced == 'yes'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: arena-ledger-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fund-quant-arena.json
+          retention-days: 90
       - name: Archive frozen decision history independently of Pages and cache
         if: steps.audit.outputs.archive == 'yes'
         continue-on-error: true
@@ -123,6 +152,9 @@ jobs:
           node backend/verify-stage-d.mjs
           node backend/verify-stage-e.mjs
           node backend/verify-forward.mjs
+          if [ "${{ github.event_name }}" != schedule ]; then
+            node backend/verify-arena.mjs
+          fi
       - name: Bind the research summary to the built UI
         run: |
           study=frontend/src/research.json

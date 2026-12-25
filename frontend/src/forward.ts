@@ -110,12 +110,12 @@ export function executionReview(funds: Fund[], book?: HoldingsFile | null) {
   const result = []
   for (const fund of funds) {
     for (const trade of book?.funds[fund.code]?.executions ?? []) {
-      const i = fund.series.findIndex(row => row[0] === trade.day)
+      const i = fund.series.findIndex(row => row[0] === trade.pricing)
       const end = i < 0 ? undefined : fund.series[i + 20]
       const sign = trade.side === 'buy' ? 1 : -1
       const delta = end ? round(sign * (trade.shares * end[1] - trade.amount)) : null
       const ratios = end && trade.side === 'buy' ? funds.map(other => {
-        const startNav = other.series.find(r => r[0] === trade.day)?.[1]
+        const startNav = other.series.find(r => r[0] === trade.pricing)?.[1]
         const endNav = other.series.find(r => r[0] === end[0])?.[1]
         return startNav && endNav ? endNav / startNav : null
       }) : []

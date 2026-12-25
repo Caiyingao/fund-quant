@@ -1,0 +1,151 @@
+"""Research only. Rows are aligned closes, columns are the five approved funds."""
+import requests
+import itertools
+import json
+import sys
+import numpy as np
+
+GRID = np.array([w for w in itertools.product(range(5), repeat=5) if sum(w) == 10]) / 10
+
+
+def weights(r):
+    cov = np.cov(r.T)
+    c = .7 * cov + .3 * np.diag(np.diag(cov)) + np.eye(5)*1e-10
+    vol = np.sqrt(c.diagonal())
+    corr = c / np.outer(vol, vol)
+    clusters = [[i] for i in range(5)]
+    while len(clusters) > 1:
+        a, b = max(itertools.combinations(clusters, 2), key=lambda pair:
+                   corr[np.ix_(*pair)].max())
+        clusters.remove(a)
+        clusters.remove(b)
+        clusters.append(a+b)
+    hrp = np.ones(5)
+
+    def variance(ids):
+        w = vol[ids]**-2
+        w /= w.sum()
+        return w @ c[np.ix_(ids, ids)] @ w
+
+    def split(ids):
+        if len(ids) <= 1:
+            return
+        a, b = ids[:len(ids)//2], ids[len(ids)//2:]
+        frac = variance(b)/(variance(a)+variance(b))
+        hrp[a] *= frac
+        hrp[b] *= 1-frac
+        split(a)
+        split(b)
+    split(clusters[0])
+    rp = 1/vol
+    for _ in range(40):
+        rp /= rp.sum()
+        rp = .5*(rp + (rp@c@rp)/5/np.maximum(c@rp, 1e-10))
+    rp /= rp.sum()
+    prior = 3*c@np.full(5, .2)
+    post = prior + c@np.linalg.solve(c+4*np.diag(vol**2), r[-20:].mean(0)-prior)
+    paths = r @ GRID.T
+    tail = np.partition(paths, 2, axis=0)[:3].mean(0)
+    worst = paths.reshape(3, 20, -1).mean(1).min(0)
+    return dict(hrp=hrp.tolist(), parity=rp.tolist(),
+                bl=GRID[np.argmax(GRID@post-1.5*((GRID@c)*GRID).sum(1))].tolist(),
+                cvar=GRID[np.argmax(tail)].tolist(),
+                robust=GRID[np.argmax(worst+.25*tail)].tolist())
+
+
+def forecast(nav, h, downside=False):
+    # Label starts at next NAV, not today's known close. Mature labels only.
+    x = []
+    for i in range(20, len(nav)):
+        p = nav[i-20:i+1]
+        x.append(np.stack([np.ones(5), (p[-1]/p[-6]-1)*10,
+                           (p[-1]/p[0]-1)*5, (p[1:]/p[:-1]-1).std(0)*25], axis=1))
+    x = np.array(x)
+    ret = nav[21+h:]/nav[21:-h]-1
+    y = (ret < -.05 if downside else ret > 0).astype(float)
+    errors, base = [], []
+    current = None
+    for i in range(61+h, len(x)):
+        n = i-h
+        features, labels = x[:n].reshape(-1, 4), y[:n].ravel()
+        beta = np.zeros(4)
+        penalty = np.diag([.1, 8, 8, 8])
+        for _ in range(7):
+            prob = 1/(1+np.exp(np.clip(-features@beta, -30, 30)))
+            beta += np.linalg.solve((features.T*(prob*(1-prob)))@features + penalty,
+                                    features.T@(labels-prob)-penalty@beta)
+        current = 1/(1+np.exp(np.clip(-x[i]@beta, -30, 30)))
+        if i < len(y):
+            errors.append((current-y[i])**2)
+            base.append((labels.mean()-y[i])**2)
+    if not errors:
+        return dict(days=0, values=None)
+    # Five correlated funds count as ONE date. Require independent horizon blocks too.
+    ok = len(errors) >= max(60, 8*h) and np.mean(errors) < np.mean(base)
+    return dict(days=len(errors), brier=round(float(np.mean(errors)), 4),
+                baseline=round(float(np.mean(base)), 4),
+                values=(current*100).round(1).tolist() if ok else None,
+                median=(np.median(ret, axis=0)*100).round(2).tolist() if ok else None)
+
+
+def external(day, spot):
+    margin, basis = None, None
+    try:
+        response = requests.get('https://datacenter-web.eastmoney.com/api/data/v1/get',
+                                params=dict(reportName='RPTA_WEB_RZRQ_LSSH', columns='ALL',
+                                            pageSize=40, sortColumns='DIM_DATE', sortTypes=-1), timeout=4)
+        data = response.json()['result']['data']
+        balances = {r['SCDM']:float(r['RZYE']) for r in data if r['DIM_DATE'][:10]==day}
+        if all(0 < balances.get(k,0) < 1e14 for k in ('001','007')):
+            margin = round((balances['001']+balances['007'])/1e8, 1)
+    except (requests.RequestException, KeyError, TypeError, ValueError):
+        pass
+    if spot and spot > 0:
+        try:
+            rows = requests.get('https://stock2.finance.sina.com.cn/futures/api/json.php/'
+                                'CffexFuturesService.getCffexFuturesDailyKLine?symbol=IF0', timeout=4).json()
+            for row in rows[-15:]:
+                if row[0] == day and .8 < float(row[4])/spot < 1.2:
+                    basis = round(100*(float(row[4])/spot-1), 2)
+        except (requests.RequestException, KeyError, IndexError, TypeError, ValueError):
+            pass
+    return margin, basis
+
+
+def breadth(day, quarters, prices, volumes):
+    stocks = set()
+    for qs in quarters.values():
+        eligible = [q for q in qs if q.get('disclosedAfter', '9999') <= day]
+        if eligible:
+            stocks.update(s for s, _ in max(eligible, key=lambda q:q['disclosedAfter'])['holdings']
+                          if s.startswith(('sh', 'sz')))
+    changes, volume, above, lows, limit = [], [], [], [], []
+    calendar = sorted(d for d in prices.get('sh510300', {}) if d <= day)[-21:]
+    if len(calendar) != 21 or calendar[-1] != day:
+        return None
+    for s in sorted(stocks):
+        p = np.array([prices.get(s, {}).get(d, 0) for d in calendar])
+        if not np.all(np.isfinite(p) & (p > 0)):
+            continue
+        move = p[-1]/p[-2]-1
+        changes.append(move)
+        limit.append(move <= (-.196 if s[2:4] in ('30','68') else -.0975))
+        above.append(p[-1] > p[-20:].mean())
+        lows.append(p[-1] < p[:-1].min())
+        v = np.array([volumes.get(s, {}).get(d, 0) for d in calendar])
+        if np.all(np.isfinite(v) & (v > 0)):
+            volume.append(v[-1]/v[:-1].mean())
+    if len(changes) < 10:
+        return None
+    return dict(day=day, n=len(changes), rising=round(100*np.mean(np.array(changes)>0), 1),
+                lows=int(sum(lows)), limit=int(sum(limit)), above=round(100*np.mean(above), 1),
+                dispersion=round(100*np.std(changes), 2), margin=None, basis=None,
+                volume=round(float(np.median(volume)), 2) if len(volume)>=10 else None)
+
+
+if __name__ == '__main__':
+    nav = np.array(json.load(sys.stdin))
+    returns = nav[1:]/nav[:-1]-1
+    json.dump(dict(weights=[weights(returns[i-60:i]) for i in range(60, len(nav))],
+                   forecasts=[forecast(nav, 5), forecast(nav, 20), forecast(nav, 20, True)]),
+              sys.stdout, allow_nan=False)

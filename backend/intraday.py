@@ -873,6 +873,24 @@ def publish():
         funds=result,
     )
     report["pulse"] = payload
+    from challenges import breadth, external
+    try:
+        # ETF volume is used only by a separate challenger on dates with prior history.
+        heat = {}
+        for symbol in BASKET[:4]:
+            stream = volumes.get(symbol, {})
+            days = sorted(d for d in stream if d <= last and stream[d] > 0)
+            for k in range(20, len(days)):
+                ratio = stream[days[k]] / np.mean([stream[d] for d in days[k-20:k]])
+                if math.isfinite(ratio):
+                    heat.setdefault(days[k], []).append(float(ratio))
+        report["volumeHeat"] = {d: round(float(np.median(v)), 3) for d, v in heat.items() if len(v) >= 3}
+        snapshot = breadth(last, quarters_map, prices, volumes)
+        if snapshot and session != "尾盘":
+            snapshot["margin"], snapshot["basis"] = external(last, history("sh000300").get(last))
+        report["breadth"] = snapshot
+    except (ValueError, TypeError, KeyError, IndexError) as exc:
+        print("研究样本缺失", type(exc).__name__)
     (PUBLIC / "report.json").write_text(
         json.dumps(report, ensure_ascii=False, allow_nan=False, separators=(",", ":")),
         encoding="utf8",
