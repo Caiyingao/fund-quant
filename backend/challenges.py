@@ -87,14 +87,17 @@ def forecast(nav, h, downside=False):
     if not errors:
         return dict(days=0, values=None)
     # Five correlated funds count as ONE date. Require independent horizon blocks too.
-    ok = len(errors) >= max(60, 8*h) and np.mean(errors) < np.mean(base)
-    return dict(days=len(errors), brier=round(float(np.mean(errors)), 4),
+    blocks = len(errors) // h
+    # Compare the same non-overlapping dates against the unconditional baseline.
+    ok = (len(errors) >= 60 and blocks >= 8 and np.mean(errors) < np.mean(base)
+          and np.mean(errors[h-1::h]) < np.mean(base[h-1::h]))
+    return dict(days=len(errors), blocks=blocks, brier=round(float(np.mean(errors)), 4),
                 baseline=round(float(np.mean(base)), 4),
                 values=(current*100).round(1).tolist() if ok else None,
                 median=(np.median(ret, axis=0)*100).round(2).tolist() if ok else None)
 
 
-def cffex_dominant_close(day, product='IF', timeout=6):
+def cffex_dominant_close(day, product='IF', timeout=6, details=None):
     """Fetch CFFEX post-close daily CSV and return (close, contract) of the dominant contract by open interest."""
     ymd = day.replace('-', '')
     if not re.fullmatch(r'\d{8}', ymd):
@@ -105,6 +108,7 @@ def cffex_dominant_close(day, product='IF', timeout=6):
     text = response.content.decode('gb18030', errors='ignore').lstrip('\ufeff')
     if '合约代码' not in text[:200]:
         return None
+    closes = {}
     best = None  # (open_interest, volume, close, contract)
     for raw_row in csv.DictReader(io.StringIO(text)):
         row = {k.strip(): v for k, v in raw_row.items() if k}
@@ -113,18 +117,23 @@ def cffex_dominant_close(day, product='IF', timeout=6):
             continue
         try:
             close = float((row.get('今收盘') or '').strip())
-            oi = float((row.get('持仓量') or '0').strip() or 0)
+            oi = float(row['持仓量'])
             vol = float((row.get('成交量') or '0').strip() or 0)
-        except ValueError:
+        except (KeyError, TypeError, ValueError):
             continue
+        if math.isfinite(close) and close > 0:
+            closes[code] = close
         if (math.isfinite(close) and close > 0 and math.isfinite(oi) and oi >= 0
                 and math.isfinite(vol) and vol >= 0
                 and (best is None or (oi, vol) > (best[0], best[1]))):
             best = (oi, vol, close, code)
+    if best and details is not None:
+        near = min(closes)
+        details.update(contract=best[3], close=best[2], near=near, nearClose=closes[near])
     return (best[2], best[3]) if best else None
 
 
-def external(day, spot):
+def external(day, spot, details=None):
     margin, basis = None, None
     try:
         response = requests.get('https://datacenter-web.eastmoney.com/api/data/v1/get',
@@ -138,10 +147,12 @@ def external(day, spot):
         pass
     if spot and spot > 0:
         try:
-            dominant = cffex_dominant_close(day, 'IF', timeout=6)
+            dominant = cffex_dominant_close(day, 'IF', timeout=6, details=details)
             if dominant and 0.8 < dominant[0] / spot < 1.2:
                 basis = round(100 * (dominant[0] / spot - 1), 2)
-        except (requests.RequestException, KeyError, IndexError, TypeError, ValueError):
+                if details is not None:
+                    details['nearBasis'] = round(100 * (details['nearClose'] / spot - 1), 2)
+        except (requests.RequestException, csv.Error, KeyError, IndexError, TypeError, ValueError):
             pass
     return margin, basis
 

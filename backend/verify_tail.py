@@ -135,3 +135,29 @@ for hr, minute in [(13, 55), (14, 4), (14, 44), (14, 45)]:
 for hr, minute in [(13, 54), (14, 46), (15, 0)]:
     assert not tail_wait(now.replace(hour=hr, minute=minute), "7,20 6 * * 1-5")
 assert not tail_wait(now.replace(day=26, minute=20), "7,20 6 * * 1-5")
+
+# The most liquid by volume is not necessarily the open-interest leader.
+from unittest.mock import patch
+from challenges import cffex_dominant_close
+from source_health import update
+from tempfile import TemporaryDirectory
+from pathlib import Path
+
+with patch('challenges.requests.get') as get:
+    get.return_value.content = ('合约代码,今收盘,今结算,持仓量,成交量\n'
+                                'IF2701,3900,3999,40,200\nIF2703,3850,3900,90,30\n'
+                                'IM2701,8000,8001,1000,999\nIF2706,nan,3880,1000,999').encode('gb18030')
+    meta = {}
+    assert cffex_dominant_close('2026-12-25',details=meta) == (3850, 'IF2703')
+    assert meta['near'] == 'IF2701'
+    get.return_value.content = b'<html>unavailable</html>'
+    assert cffex_dominant_close('2026-12-25') is None
+with TemporaryDirectory() as folder:
+    cache = Path(folder)/'sources.json'
+    from contextlib import redirect_stdout
+    import io
+    for _ in range(3):
+        with redirect_stdout(io.StringIO()):
+            status = update(cache, {'fixture':(None,'失败')},day)
+    assert status[0]['alert']
+    assert update(cache, {'fixture':(day,'成功')},day)[0]['failures'] == 0

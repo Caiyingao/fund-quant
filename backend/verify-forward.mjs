@@ -22,7 +22,9 @@ assert(walkForward(flat).rows.every(r => Math.abs(r.gain) < 0.001))
 for (const [k, p] of run.periods.entries()) {
   const copy = structuredClone(funds)
   for (const row of copy[0].series) if (row[0] >= p.day) row[1] *= 3
-  assert.deepEqual(walkForward(copy).periods[k].weights, p.weights)
+  const after = walkForward(copy).periods[k]
+  assert.deepEqual(after.weights, p.weights)
+  assert.deepEqual(after.orders, p.orders)
 }
 const f = flat[0]
 const book = structuredClone(portfolio)

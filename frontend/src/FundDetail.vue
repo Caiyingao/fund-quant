@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import rules from './params.json' with { type: 'json' }
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, shallowRef, useTemplateRef } from 'vue'
 import {
   ArrowUpRight,
@@ -82,7 +83,7 @@ const trend = computed(() => {
   const threshold = fund.triggers.standMa20Pct
   const earlier = fund.series.at(-6)?.[2]
   const rising = earlier === undefined ? null : fast >= earlier
-  const limit = Math.max(2, 2 * (fund.volatility?.sigma20 ?? 2.5))
+  const limit = Math.max(rules.minDeviationPct, rules.maxSigma * (fund.volatility?.sigma20 ?? rules.fallbackSigma))
   const premium = (nav / fast - 1) * 100
   const status = !ma20Streak ? '未超过 20 日线'
     : ma20Streak < 3 ? '已连续 ' + ma20Streak + ' 天'

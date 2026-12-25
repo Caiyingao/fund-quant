@@ -1,3 +1,4 @@
+import rules from './params.json' with { type: 'json' }
 import { computed, onMounted, shallowRef } from 'vue'
 import type { EpisodeState, Fund, HoldingData, HoldingLot, PoolDraw } from './report'
 
@@ -6,7 +7,6 @@ const TOKEN_KEY = 'fundquant.Caiyingao.fund-quant.session'
 const CONTENTS = 'https://api.github.com/repos/Caiyingao/fund-quant/contents/backend/holdings.json'
 export const FUND_CODES = ['024481', '020900', '017470', '007491', '016874']
 const FEE30_CODES = new Set(['024481', '007491', '016874'])
-const ARM_RETURN_PCT = 10.0
 
 export interface PendingOrder {
   side: 'buy' | 'sell'
@@ -152,7 +152,7 @@ function replayArm(
       armed = false
       peak = 0
       halfDone = false
-    } else if (p >= (ARM_RETURN_PCT / 100) * cost) {
+    } else if (p >= (rules.armReturnPct / 100) * cost) {
       armed = true
     }
     if (armed) peak = Math.max(peak, p)

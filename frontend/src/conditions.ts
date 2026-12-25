@@ -1,3 +1,4 @@
+import rules from './params.json' with { type: 'json' }
 import {
   last,
   pct,
@@ -14,13 +15,6 @@ import {
 } from './report'
 import { analyzeLots, resolveUserHolding, TRACKING_START, type HoldingsFile } from './portfolio'
 
-const ARM_RETURN_PCT = 10.0
-const SAFE_FLOOR_PCT = 3.0
-const FLOOR_BAND_HIGH_PCT = 6.0
-const HALF_PEAK_PCT = 20.0
-const HALF_KEEP_RATIO = 0.50
-const DOWN_CONFIRM_DAYS = 2
-const STABLE_COOLDOWN_DAYS = 10
 
 export const shortNames: Record<string, string> = {
   '024481': '财通品质甄选 C',
@@ -67,7 +61,7 @@ export function evaluateAction(params: {
   const up = ma20 > ma60
   const above20 = nav > ma20
   const dev20Pct = (nav / ma20 - 1) * 100
-  const maxDevPct = Math.max(2.0, 2.0 * (sigma20Pct ?? 2.5))
+  const maxDevPct = Math.max(rules.minDeviationPct, rules.maxSigma * (sigma20Pct ?? rules.fallbackSigma))
   const devOk = dev20Pct <= maxDevPct
   const slopeOk = ma20 >= ma20FiveAgo
 
@@ -90,16 +84,16 @@ export function evaluateAction(params: {
     // P1-1: automatically disarm if profit falls below 0 so LOSS-mode DCA stays reachable
     const effectiveArmed = netProfit < 0
       ? false
-      : (armed || (netReturnPct !== null && netReturnPct >= ARM_RETURN_PCT))
+      : (armed || (netReturnPct !== null && netReturnPct >= rules.armReturnPct))
     const effectivePeak = effectiveArmed ? Math.max(peakProfit || 0, netProfit) : 0
-    const safeFloor = (SAFE_FLOOR_PCT / 100) * cost
-    const floorHi = (FLOOR_BAND_HIGH_PCT / 100) * cost
-    const halfPeakReq = (HALF_PEAK_PCT / 100) * cost
+    const safeFloor = (rules.safeFloorPct / 100) * cost
+    const floorHi = (rules.floorBandHighPct / 100) * cost
+    const halfPeakReq = (rules.halfPeakPct / 100) * cost
     const sellable = freeShares + fee05Shares
 
     if (effectiveArmed) {
       if (netProfit >= safeFloor && sellable > 0) {
-        if (downStreak >= DOWN_CONFIRM_DAYS) {
+        if (downStreak >= rules.downConfirmDays) {
           return {
             state: 'ARMED',
             action: '趋势转弱 · 落袋清仓',
@@ -117,7 +111,7 @@ export function evaluateAction(params: {
             reason: `盈利回落至保本保护带（扣费净利 +¥${netProfit.toFixed(2)}，占成本 ${netReturnPct?.toFixed(1) ?? '—'}%）且跌破 20 日线，趁仍盈利落袋清仓。份额：${sellLotNote()}`,
           }
         }
-        if (!halfDone && effectivePeak >= halfPeakReq && netProfit <= HALF_KEEP_RATIO * effectivePeak) {
+        if (!halfDone && effectivePeak >= halfPeakReq && netProfit <= rules.halfKeepRatio * effectivePeak) {
           return {
             state: 'ARMED',
             action: '盈利回撤 · 止盈一半',
@@ -145,7 +139,7 @@ export function evaluateAction(params: {
           reason: `已武装（峰值利润 ¥${effectivePeak.toFixed(0)}），净值暂回落至 20 日线下方，暂不加仓，盯紧保本线与 20/60 均线`,
         }
       }
-      if (up && fullStreak >= 5 && extraCash > 0 && netProfit >= safeFloor + 0.03 * cost && !epAddDone) {
+      if (up && fullStreak >= rules.strongDays && extraCash > 0 && netProfit >= safeFloor + rules.extraProfitPct / 100 * cost && !epAddDone) {
         return {
           state: 'ARMED',
           action: '建议加仓',
@@ -169,7 +163,7 @@ export function evaluateAction(params: {
         action: '回本观察 · 暂不卖出',
         tone: 'hold',
         dcaTier: null,
-        reason: `已小幅回本（扣费净收益 +${netReturnPct.toFixed(2)}%），尚未达 +${ARM_RETURN_PCT}% 利润武装线，防止回本线附近来回抖动，先持有不动`,
+        reason: `已小幅回本（扣费净收益 +${netReturnPct.toFixed(2)}%），尚未达 +${rules.armReturnPct}% 利润武装线，防止回本线附近来回抖动，先持有不动`,
       }
     }
 
@@ -185,7 +179,7 @@ export function evaluateAction(params: {
       }
     }
 
-    if (up && fullStreak >= 5) {
+    if (up && fullStreak >= rules.strongDays) {
       if (epAddDone) {
         return {
           state: 'LOSS',
@@ -210,7 +204,7 @@ export function evaluateAction(params: {
           action: '偏离过大 · 等回踩',
           tone: 'hold',
           dcaTier: null,
-          reason: `趋势转强但净值高于 20 日线 ${dev20Pct.toFixed(1)}%（超过 2σ20 阈值 ${maxDevPct.toFixed(1)}%），避免脉冲追高，等回踩再补`,
+          reason: `趋势转强但净值高于 20 日线 ${dev20Pct.toFixed(1)}%（超过偏离上限 ${maxDevPct.toFixed(1)}%），避免脉冲追高，等回踩再补`,
         }
       }
       const volNote = volRegime === '高波动' ? '（高波动状态，建议金额减半）' : ''
@@ -223,7 +217,7 @@ export function evaluateAction(params: {
       }
     }
 
-    if (ma20Streak >= 3 && slopeOk) {
+    if (ma20Streak >= rules.stableDays && slopeOk) {
       if (epBuys >= 1) {
         return {
           state: 'LOSS',
@@ -233,13 +227,13 @@ export function evaluateAction(params: {
           reason: '本轮站上 20 日线周期的企稳补仓已用完，等 20/60 金叉连站 5 日再考虑二次加仓',
         }
       }
-      if (daysSinceLastBuy < STABLE_COOLDOWN_DAYS) {
+      if (daysSinceLastBuy < rules.stableCooldownDays) {
         return {
           state: 'LOSS',
           action: '冷却期内 · 暂缓补',
           tone: 'hold',
           dcaTier: null,
-          reason: `距上次补仓仅 ${daysSinceLastBuy} 个交易日，需间隔满 ${STABLE_COOLDOWN_DAYS} 个交易日再补`,
+          reason: `距上次补仓仅 ${daysSinceLastBuy} 个交易日，需间隔满 ${rules.stableCooldownDays} 个交易日再补`,
         }
       }
       if (!devOk) {
@@ -248,7 +242,7 @@ export function evaluateAction(params: {
           action: '偏离过大 · 等回踩',
           tone: 'hold',
           dcaTier: null,
-          reason: `已连续站上 20 日线 ${ma20Streak} 日，但偏离达 +${dev20Pct.toFixed(1)}%（超 2σ20 阈值 ${maxDevPct.toFixed(1)}%），防假反弹追高`,
+          reason: `已连续站上 20 日线 ${ma20Streak} 日，但偏离达 +${dev20Pct.toFixed(1)}%（超过偏离上限 ${maxDevPct.toFixed(1)}%），防假反弹追高`,
         }
       }
       const volNote = volRegime === '高波动' ? '（高波动状态，建议金额减半）' : ''
@@ -273,7 +267,7 @@ export function evaluateAction(params: {
     }
   }
 
-  if (up && above20 && ma20Streak >= 3 && slopeOk && devOk && !locked) {
+  if (up && above20 && ma20Streak >= rules.stableDays && slopeOk && devOk && !locked) {
     return {
       state: 'EMPTY',
       action: '建议买入',
@@ -531,7 +525,7 @@ function watchPlan(r: DecisionRow, book: HoldingsFile | null) {
     return { label: '关注减仓', hint: advice.tone === 'reduce' ? '利润回撤触及保护线，复核止盈条件' : '触及利润保护条件，复核趋势和扣费后收益' }
   }
   if (advice.tone === 'buy' || advice.tone === 'add') {
-    const blocked = !book?.cashPool || r.allocation.costSharePct >= 30 || !r.allocation.rem20dAmount
+    const blocked = !book?.cashPool || r.allocation.costSharePct >= rules.fundConcCapPct || !r.allocation.rem20dAmount
     if (blocked) return { label: '暂不加仓', hint: !book?.cashPool ? '趋势达标，现金池暂无预算' : '先核对单只仓位和剩余额度' }
     return { label: '关注加仓', hint: '趋势达标，等新行情复核走势和预算' }
   }
@@ -772,8 +766,8 @@ function distributeBuys(rows: DecisionRow[], portfolio: HoldingsFile | null, day
   // Today's limit includes, rather than adds to, cash already in the pool.
   const cashPool = Math.max(recorded, (plan?.limit ?? 0) - usedToday)
   const startPool = cashPool + used20d
-  const rem20dAmt = Math.max(0, 0.50 * startPool - used20d)
-  let dailyRemAmt = Math.max(0, Math.min(0.30 * (cashPool + usedToday) - usedToday, rem20dAmt) - pendingBuys)
+  const rem20dAmt = Math.max(0, rules.rolling20dCapPct / 100 * startPool - used20d)
+  let dailyRemAmt = Math.max(0, Math.min(rules.dailyCapPct / 100 * (cashPool + usedToday) - usedToday, rem20dAmt) - pendingBuys)
 
   const committed = Math.round((usedToday + pendingBuys) * 100) / 100
   if (plan) dailyRemAmt = Math.max(0, Math.min(dailyRemAmt, plan.limit - committed))
@@ -782,10 +776,10 @@ function distributeBuys(rows: DecisionRow[], portfolio: HoldingsFile | null, day
   for (const r of rows) {
     const share = totalCost > 0 ? r.holding.cost / totalCost : 0
     r.allocation.costSharePct = Math.round(share * 1000) / 10
-    r.allocation.cappedByConcentration = share >= 0.30 && r.dcaTier !== null
+    r.allocation.cappedByConcentration = share >= (rules.fundConcCapPct / 100) && r.dcaTier !== null
     r.allocation.used20dAmount = Math.round(used20d * 100) / 100
     r.allocation.rem20dAmount = Math.round(rem20dAmt * 100) / 100
-    if (r.dcaTier && (r.isLiveDecision || plan?.preview) && r.tone !== 'pause' && share < 0.30 && cashPool > 0) candidates.push(r)
+    if (r.dcaTier && (r.isLiveDecision || plan?.preview) && r.tone !== 'pause' && share < (rules.fundConcCapPct / 100) && cashPool > 0) candidates.push(r)
   }
   candidates.sort((a, b) => {
     const tA = a.dcaTier === 'strong' ? 1 : 0
@@ -796,15 +790,15 @@ function distributeBuys(rows: DecisionRow[], portfolio: HoldingsFile | null, day
   })
   let dailyRemPct = 30.0
   candidates.forEach((r, idx) => {
-    let base = r.dcaTier === 'strong' ? 20.0 : 10.0
-    if (r.fund.volatility?.regime === '高波动') base *= 0.5
+    let base = r.dcaTier === 'strong' ? rules.strongAllocPct : rules.stableAllocPct
+    if (r.fund.volatility?.regime === '高波动') base *= rules.highVolDiscount
     if (studyScale) base *= studyScale[r.fund.code]
     const alloc = Math.min(base, dailyRemPct)
     let candAmt = Math.min((cashPool * alloc) / 100, dailyRemAmt)
-    const maxConcAmt = totalCost > 0 ? Math.max(0, (0.30 * totalCost - r.holding.cost) / 0.70) : candAmt
+    const maxConcAmt = totalCost > 0 ? Math.max(0, ((rules.fundConcCapPct / 100) * totalCost - r.holding.cost) / (1 - rules.fundConcCapPct / 100)) : candAmt
     candAmt = Math.floor(Math.min(candAmt, maxConcAmt) * 100) / 100
-    if (candAmt < 10) {
-      if (maxConcAmt < 10) r.allocation.cappedByConcentration = true
+    if (candAmt < rules.minOrderYuan) {
+      if (maxConcAmt < rules.minOrderYuan) r.allocation.cappedByConcentration = true
       return
     }
     const actualPct = (candAmt / cashPool) * 100
@@ -894,7 +888,7 @@ export function allocateDecisions(rows: DecisionRow[], portfolio: HoldingsFile |
     } else if (r.tone === 'sell' || r.tone === 'reduce') {
       const sellable = r.holding.freeShares + r.holding.fee05Shares
       const sharesNow = r.tone === 'reduce'
-        ? Math.round((r.holding.freeShares > 0 ? Math.min(r.holding.freeShares, r.holding.shares * 0.5) : sellable * 0.5) * 100) / 100
+        ? Math.round((r.holding.freeShares > 0 ? Math.min(r.holding.freeShares, r.holding.shares * (1 - rules.halfKeepRatio)) : sellable * (1 - rules.halfKeepRatio)) * 100) / 100
         : Math.round(sellable * 100) / 100
       r.verdict = 'sell'
       r.sellSharesNow = sharesNow

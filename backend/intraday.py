@@ -238,13 +238,21 @@ def benchmark_history(symbol, extended=False):
     return result
 
 
+FEED_DATES = {}
+
+
 def history(symbol, session=None, limit=160, volumes=None):
     client = session or requests
     last_err = None
     for fetcher in (_history_qq_proxy, _history_tencent, _history_eastmoney):
         try:
-            return fetcher(symbol, client, limit, volumes)
+            result = fetcher(symbol, client, limit, volumes)
+            if not result:
+                raise ValueError('行情为空')
+            FEED_DATES.setdefault(fetcher.__name__, {})[symbol] = max(result)
+            return result
         except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as err:
+            FEED_DATES.setdefault(fetcher.__name__, {})[symbol] = None
             last_err = err
     print(symbol, "三源日线不可用", type(last_err).__name__)
     return {}
@@ -886,11 +894,54 @@ def publish():
                     heat.setdefault(days[k], []).append(float(ratio))
         report["volumeHeat"] = {d: round(float(np.median(v)), 3) for d, v in heat.items() if len(v) >= 3}
         snapshot = breadth(last, quarters_map, prices, volumes)
-        if snapshot and session != "尾盘":
-            snapshot["margin"], snapshot["basis"] = external(last, history("sh000300").get(last))
         report["breadth"] = snapshot
     except (ValueError, TypeError, KeyError, IndexError) as exc:
         print("研究样本缺失", type(exc).__name__)
+
+    from source_health import update
+    directory = state.parent if state else None
+    try:
+        file = directory / 'fund-quant-feeds.json' if directory else None
+        stored = json.loads(file.read_text()) if file and file.exists() else {}
+        data = stored.get(last, {})
+        observations = {}
+        if session != '尾盘' and (data.get('basis') is None or data.get('margin') is None):
+            details = {}
+            spot = history('sh000300').get(last)
+            margin, basis = external(last, spot, details)
+            if margin is not None:
+                data['margin'] = margin
+            if basis is not None:
+                data.update(details, basis=basis)
+                prior = max((d for d in stored if d < last and stored[d].get('contract')), default=None)
+                data['roll'] = bool(prior and stored[prior]['contract'] != details['contract'])
+            stored[last] = data
+            if file:
+                file.write_text(json.dumps(stored, allow_nan=False))
+        if session != '尾盘':
+            for label, key in [('沪深融资','margin'),('中金所 IF','basis')]:
+                if data.get(key) is not None:
+                    observations[label] = (last, '成功')
+                elif key == 'margin' and day == last:
+                    observations[label] = (None, '待披露')
+                else:
+                    observations[label] = (None, '失败')
+        report['derivatives'] = dict(data, day=last)
+        if report.get('breadth'):
+            report['breadth'].update(data)
+        for name, label in [('_history_qq_proxy','腾讯代理'),('_history_tencent','腾讯日线'),('_history_eastmoney','东财日线')]:
+            results = FEED_DATES.get(name, {})
+            if results:
+                latest = max(filter(None, results.values()), default=None)
+                observations[label] = (latest, '成功' if latest and latest >= last else '失败')
+        observations['天天基金'] = (last, '失败' if report.get('cachedNavs') else '成功')
+        observations['季度持仓'] = (day if all(quarters_map.values()) else None, '成功' if all(quarters_map.values()) else '失败')
+        if session in ('盘中', '尾盘'):
+            count = sum(r.get('signal') == '估算有效' for r in result)
+            observations['盘中估算齐全'] = (day if count == 5 else None, '成功' if count == 5 else '失败')
+        report['sources'] = update(directory / 'fund-quant-health.json' if directory else None, observations, day)
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        print('::warning::数据监控异常', type(exc).__name__)
     (PUBLIC / "report.json").write_text(
         json.dumps(report, ensure_ascii=False, allow_nan=False, separators=(",", ":")),
         encoding="utf8",

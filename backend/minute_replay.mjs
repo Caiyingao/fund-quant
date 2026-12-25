@@ -127,4 +127,4 @@ for (let i = 0; i + 60 <= sessions.length; i += 10) {
   if (gains.filter(x => x === best).length > 1) rolling.tied++
   else rolling.wins[gains.indexOf(best)]++
 }
-console.log(JSON.stringify({ rolling, start: dates[0], end: dates.at(-1), days: dates.length, diagnostics, funds, full, early, late, flat }))
+console.log(JSON.stringify({ pairedEnd: paired.at(-1), rolling, start: dates[0], end: dates.at(-1), days: dates.length, diagnostics, funds, full, early, late, flat }))

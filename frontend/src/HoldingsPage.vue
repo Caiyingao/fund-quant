@@ -36,6 +36,8 @@ interface FundDraft {
   extraCash: string
   quickAmount: Record<'buy' | 'sell', string>
   confirmedShares: string
+  applied: string
+  payment: string
   pricing: string
   paid: string
   confirmDay: string
@@ -89,6 +91,8 @@ function syncDrafts() {
       extraCash: h.extraCash > 0 ? h.extraCash.toFixed(2) : '0',
       quickAmount: prev?.quickAmount ?? { buy: '', sell: '' },
       confirmedShares: prev?.confirmedShares ?? '',
+      applied: prev?.applied ?? beijingDay(),
+      payment: prev?.payment ?? '',
       pricing: prev?.pricing ?? '',
       paid: prev?.paid ?? '',
       confirmDay: prev?.confirmDay ?? '',
@@ -153,7 +157,7 @@ const pending = computed(() => props.portfolio?.funds[fund.value.code]?.pending)
 const pendingTotal = computed(() => Object.values(props.portfolio?.funds ?? {})
   .reduce((sum, e) => sum + (e.pending?.side === 'buy' ? e.pending.amount : 0), 0))
 
-async function saveEntry(entry?: HoldingsFileEntry, pool = Number(cashPoolInput.value), draw = 0) {
+async function saveEntry(entry?: HoldingsFileEntry, pool = Number(cashPoolInput.value), draw = 0, drawDay = beijingDay()) {
   if (blocked.value || submitting.value) return false
   if (!props.authorized) {
     settings.value?.showModal()
@@ -166,7 +170,7 @@ async function saveEntry(entry?: HoldingsFileEntry, pool = Number(cashPoolInput.
   const funds = { ...props.portfolio?.funds }
   if (entry) funds[fund.value.code] = { executions: funds[fund.value.code].executions, ...entry }
   const poolDraws = [...(props.portfolio?.poolDraws ?? [])]
-  if (draw > 0) poolDraws.push({ day: beijingDay(), amount: draw })
+  if (draw > 0) poolDraws.push({ day: drawDay, amount: draw })
   for (const f of props.funds) {
     const e = funds[f.code]
     const shares = e.lots.reduce((sum, lot) => sum + lot.shares, 0)
@@ -191,13 +195,28 @@ async function saveCash() {
   if (await saveEntry()) showToast('现金池已保存到 GitHub')
 }
 
+const unpaidIndex = computed(() => props.portfolio?.funds[fund.value.code].executions
+  ?.findIndex(t => t.side === 'sell' && !t.paid) ?? -1)
+
+async function recordPayment() {
+  const entry = props.portfolio?.funds[fund.value.code]
+  const executions = entry?.executions?.slice()
+  const i = unpaidIndex.value
+  if (!entry || !executions || i < 0) return
+  const paid = draft.value.payment
+  if (!validDay(paid) || paid < executions[i].day) return showToast('到账日须在确认日和今天之间')
+  executions[i] = { ...executions[i], paid }
+  if (await saveEntry({ ...entry, executions })) draft.value.payment = ''
+}
+
 async function recordPending() {
   const code = fund.value.code
   const amount = cents(Number(draft.value.quickAmount[side.value]))
+  if (!validDay(draft.value.applied)) return showToast('请填写实际申请日')
   if (pending.value || !Number.isFinite(amount) || amount <= 0) return showToast('请填写有效金额')
   if (side.value === 'sell' && !current.value.holding.shares) return showToast('当前没有可减仓份额')
   const entry = props.portfolio?.funds[code] ?? { amount: 0, returnPct: 0, extraCash: 0, lots: [] }
-  if (await saveEntry({ ...entry, pending: { side: side.value, amount, day: beijingDay(), tier: current.value.dcaTier } })) {
+  if (await saveEntry({ ...entry, pending: { side: side.value, amount, day: draft.value.applied, tier: current.value.dcaTier } })) {
     draft.value.quickAmount[side.value] = ''
     showToast('已同步至 GitHub，等待确认份额')
   }
@@ -251,7 +270,8 @@ async function confirmOrder() {
     armed: nextShares > 0 && h.armed,
     peakProfit: nextShares > 0 ? h.peakProfit : 0,
     halfDone: nextShares > 0 && (h.halfDone || (!buy && h.armed && shares >= h.shares * 0.3)),
-  }, pool - draw, draw)) {
+  }, pool - draw, draw, order.day)) {
+    draft.value.applied = beijingDay()
     draft.value.confirmedShares = ''
     draft.value.pricing = ''
     draft.value.paid = ''
@@ -421,6 +441,12 @@ function chooseMode(key: typeof modes[number]['key']) {
 
       <p v-if="openingPeriod" class="hint">自 {{ TRACKING_START }} 开始跟踪。{{ openingPeriod }}新增份额单独计时。</p>
 
+      <div v-if="unpaidIndex >= 0" class="operation">
+        <label>补录赎回到账日 · 确认于 {{ portfolio?.funds[fund.code].executions?.[unpaidIndex]?.day }}
+          <input v-model="draft.payment" type="date" :max="beijingDay()" />
+        </label>
+        <button type="button" :disabled="submitting || blocked" @click="recordPayment">保存到账日</button>
+      </div>
       <div v-if="pending" class="operation pending">
         <strong>{{ pending.side === 'buy' ? '定投' : '减仓' }}待确认 · {{ money(pending.amount) }}</strong>
         <p class="hint">登记于 {{ pending.day }}。收到支付宝份额确认后再入账。</p>
@@ -456,6 +482,7 @@ function chooseMode(key: typeof modes[number]['key']) {
             <span>{{ side === 'buy' ? '定投金额' : '减仓金额' }}（元）</span>
             <input v-model="draft.quickAmount[side]" type="number" step="0.01" min="0" inputmode="decimal" placeholder="0.00" />
           </label>
+          <label>申请日<input v-model="draft.applied" type="date" :max="beijingDay()" /></label>
           <p class="hint">在支付宝提交订单后登记。确认份额前不改成本或总份额，期间该基金暂停重复建议。</p>
           <button class="primary" type="button" :class="{ redeem: side === 'sell' }" :disabled="blocked" @click="recordPending">
             已提交，记为待确认

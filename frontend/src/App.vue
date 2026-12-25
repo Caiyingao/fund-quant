@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import rules from './params.json' with { type: 'json' }
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, shallowRef, useTemplateRef, watch } from 'vue'
 import {
   ArrowDown,
@@ -533,9 +534,9 @@ onUnmounted(() => {
 
     <h3>一、三态滞回风控（绝不带亏卖出 + 利润保护）</h3>
     <ol>
-      <li><strong>LOSS 亏损解套期（扣费净收益 &lt; 0%）：</strong>绝不卖出。仅当净值连站 MA20 ≥ 3 日 <strong>且</strong> MA20 五日斜率向上 <strong>且</strong> 偏离 ≤ 2σ20 时触发<strong>企稳可补仓</strong>（现金池 10%，高波动减半）；MA20 &gt; MA60 且连站 5 日触发<strong>趋势转强 · 积极补仓</strong>（20%）。每轮站上周期最多补 1+1 次，单日合计 ≤ 30% 现金池，按 20 日相对强弱排序。</li>
+      <li><strong>LOSS 亏损解套期（扣费净收益 &lt; 0%）：</strong>绝不卖出。仅当净值连站 MA20 ≥ 3 日 <strong>且</strong> MA20 五日斜率向上 <strong>且</strong> 偏离 ≤ max({{ rules.minDeviationPct }}%, {{ rules.maxSigma }}σ20) 时触发<strong>企稳可补仓</strong>（现金池 10%，高波动减半）；MA20 &gt; MA60 且连站 5 日触发<strong>趋势转强 · 积极补仓</strong>（20%）。每轮站上周期最多补 1+1 次，单日合计 ≤ 30% 现金池，按 20 日相对强弱排序。</li>
       <li><strong>PENDING 回本观察期（0% ≤ 扣费净收益 &lt; +10%）：</strong>不卖也不折腾，防回本线附近来回抖动或扣费倒亏。</li>
-      <li><strong>ARMED 利润保护期（扣费净收益 ≥ +10% 永久武装，校准不清零）：</strong>所有卖出强制要求<strong>扣费净利润 ≥ +3% 成本</strong>且跳过未满 7 天（1.5% 档）份额——净利回落至 +3%~+6% 且破 MA20 → <strong>盈利保本清仓</strong>；峰值利润 ≥ 20% 成本且回吐至一半 → <strong>止盈一半</strong>；MA20 ≤ MA60 连续 2 日 → <strong>趋势转弱落袋清仓</strong>。</li>
+      <li><strong>ARMED 利润保护期（扣费净收益 ≥ +10% 进入保护，亏损时解除）：</strong>所有卖出强制要求<strong>扣费净利润 ≥ +3% 成本</strong>且跳过未满 7 天（1.5% 档）份额——净利回落至 +3%~+6% 且破 MA20 → <strong>盈利保本清仓</strong>；峰值利润 ≥ 20% 成本且回吐至一半 → <strong>止盈一半</strong>；MA20 ≤ MA60 连续 2 日 → <strong>趋势转弱落袋清仓</strong>。</li>
     </ol>
 
     <h3>二、盘中前十大重仓（含港股）+ ETF 融合估算与 40 日验证</h3>

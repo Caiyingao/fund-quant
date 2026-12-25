@@ -1,3 +1,5 @@
+import { assessment, digest, paramHash, traceOf } from './evidence.mjs'
+import { createHash } from 'node:crypto'
 // Node 24. The daily reminder reads the same decisions as the dashboard.
 // Only the Actions publishing step appends to the historical research ledger.
 import { homedir } from 'node:os'
@@ -157,7 +159,7 @@ export function reconcile(report, history, now) {
         (move === null && ['buy', 'sell'].includes(verdict))) continue
     seen.add(key)
     records.push({
-      day, at, code, move, band, verdict, version: id,
+      day, at, code, move, band, verdict, version: id, trace: entry.trace, reason: entry.reason,
       displayMove: Number.isFinite(entry.displayMove) ? entry.displayMove : null,
       quoteSource: typeof entry.quoteSource === 'string' ? entry.quoteSource : 'actions',
       quoteTime: typeof entry.quoteTime === 'string' ? entry.quoteTime : null,
@@ -175,9 +177,11 @@ export function reconcile(report, history, now) {
   // Freeze pauses alongside the first usable estimate. Never backfill a partial cohort.
   if (tail && cloud && rows.some(r => r.isLiveDecision) &&
       !records.some(r => r.day === pulse.day && r.version === version)) {
+    const trace = traceOf(report, version)
     for (const r of rows) {
       const { snapshot: s, isLiveDecision: valid, verdict } = r
       records.push({ day: pulse.day, at: stamp(Date.parse(pulse.generated)).slice(11), code: r.fund.code,
+        trace, reason: r.reason,
         displayMove: valid && Number.isFinite(s.valuation?.move) ? s.valuation.move : null,
         move: valid ? r.estMove : null, band: valid ? s.band : null, verdict, version,
         quoteSource: s.quoteSource ?? s.source ?? source, quoteTime: valid ? s.asOf : null,
@@ -189,7 +193,7 @@ export function reconcile(report, history, now) {
     }
   }
   records.sort((a, b) => a.day.localeCompare(b.day))
-  const keep = new Set([...new Set(records.map(r => r.day))].slice(-120))
+  const keep = new Set([...new Set(records.map(r => r.day))].slice(-500))
   const saved = records.filter(r => keep.has(r.day)).map(r => {
     const series = funds.find(f => f.code === r.code).series
     const i = series.findIndex(s => s[0] === r.day)
@@ -269,10 +273,11 @@ export function verifiedBook(run = execFileSync, read = fetchJson) {
   } catch {
     // A recent edit on another device may not exist in the local repository yet.
   }
-  if (contents) return { book: JSON.parse(contents), bookSource: 'GitHub main · Git' }
+  if (contents) return { book: JSON.parse(contents), bookSource: 'GitHub main · Git',
+    bookSha: createHash('sha1').update('blob ' + Buffer.byteLength(contents) + '\0').update(contents).digest('hex') }
   const file = read(holdings)
   assert(file.encoding === 'base64' && file.sha)
-  return { book: JSON.parse(Buffer.from(file.content, 'base64').toString('utf8')), bookSource: 'GitHub main · API' }
+  return { book: JSON.parse(Buffer.from(file.content, 'base64').toString('utf8')), bookSource: 'GitHub main · API', bookSha:file.sha }
 }
 
 function remind() {
@@ -284,9 +289,16 @@ function remind() {
     offline = true
   }
   validateReport(report)
+  const reportSha = digest(report)
   let source = offline ? 'Mac 缓存基准' : 'Pages'
   const backup = join(dir,'tail.json')
-  if (market(report.pulse,Date.now(),false).live.length < 5 && existsSync(backup)) {
+  const copies = ['intraday.py','report.py','ma500.py','models.py','risk.py','challenges.py','source_health.py','mac_sampler.py']
+  const outdated = copies.filter(name => {
+    try {
+      return !readFileSync(join(dir,name)).equals(readFileSync(new URL(name,import.meta.url)))
+    } catch { return true }
+  })
+  if (market(report.pulse,Date.now(),false).live.length < 5 && !outdated.length && existsSync(backup)) {
     try {
       const local = JSON.parse(readFileSync(backup))
       if (local.source==='local' && local.base===report.generated &&
@@ -300,7 +312,7 @@ function remind() {
   }
   const fallback = refreshTail(report, Date.now())
   if (fallback !== 'Pages') source = fallback
-  const { book, bookSource } = verifiedBook()
+  const { book, bookSource, bookSha } = verifiedBook()
   const now = Date.now()
   const { rows, tail, clock } = evaluate(report, book, now)
   const risk = observe(report.funds, report.pulse.funds, rows.map(r => r.holding.amount))
@@ -309,7 +321,9 @@ function remind() {
   const referenceGroups = referenceRisk(report.ma500, rows, additions)
   const stress = historicalStress(rows, additions)
   const arena = report.review?.arena
-  const result = { competition: arena && {day:arena.day, forward:arena.forward, breadth:arena.breadth,
+  const result = { outdated, trace: {reportSha, bookSha, pulseSha:digest(report.pulse), parameters:paramHash,
+      commit:report.review?.commit}, score:report.review?.score, sources:report.review?.sources,
+    competition: arena && {day:arena.day, forward:arena.forward, breadth:arena.breadth,
     gates:arena.forecasts.map(f=>({days:f.days,accepted:!!f.values}))}, monitoring: health(report.funds, report.review, report.pulse),
     executionReview: executionReview(report.funds, book).slice(0, 5), strategyVersion: report.strategyVersion ?? baseline, source, bookSource, referenceGroups, stress, cachedNavs: report.cachedNavs ?? [], tailQuality: report.review?.quality,
     researchSummary: report.researchSummary, ma500: report.ma500, scorecard: report.review?.horizons, latestReview: report.review?.daily?.[0], beijing: stamp(now), session: clock.status, tail, generated: report.pulse.generated,
@@ -390,8 +404,17 @@ function publish() {
     : Object.fromEntries((older?.pulse?.funds ?? []).map(f => [f.code, { ...f.lastEstimate, latest: f.latest, advice: f.lastAdvice, close: f.closeEstimate }]))
   writeFileSync(estimates, JSON.stringify(rememberEstimates(report, previous, Date.now())))
   report.review = reconcile(report, history, Date.now())
+  report.review.commit = process.env.GITHUB_SHA ?? null
+  report.review.score = assessment(report, JSON.parse(readFileSync(new URL('../frontend/src/research.json',import.meta.url))))
+  report.review.sources = report.sources ?? []
+  report.review.derivatives = report.derivatives
+  delete report.derivatives
+  delete report.sources
   const frozen = report.review.records
   if (process.env.GITHUB_OUTPUT && frozen.some(r => r.calcTime === report.pulse.generated)) {
+    writeFileSync(join(process.env.RUNNER_TEMP, 'fund-quant-input.json'), JSON.stringify({
+      funds:report.funds, pulse:report.pulse, portfolio:report.portfolio
+    }))
     appendFileSync(process.env.GITHUB_OUTPUT, 'archive=yes\n')
   }
   if (report.pulse.session === '尾盘' && !frozen.some(r => r.day === report.pulse.day)) {

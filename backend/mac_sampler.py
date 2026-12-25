@@ -22,7 +22,7 @@ def install():
         raise SystemExit('需要北京时间系统时区')
     HOME.mkdir(parents=True, exist_ok=True, mode=0o700)
     PLIST.parent.mkdir(exist_ok=True)
-    for name in ('mac_sampler','intraday','ma500','models','risk','report','challenges'):
+    for name in ('mac_sampler','intraday','ma500','models','risk','report','challenges','source_health'):
         shutil.copyfile(Path(__file__).with_name(name+'.py'), HOME/(name+'.py'))
     python = HOME/'env/bin/python'
     subprocess.run(['uv','venv','--allow-existing','--python',sys.executable,str(HOME/'env')],check=True)
@@ -47,9 +47,15 @@ def sample():
         print(day, '休市')
         return
     def get(url):
-        response = requests.get(url, params={'t':int(now.timestamp())}, timeout=7)
-        response.raise_for_status()
-        return response.json()
+        for attempt in range(2):
+            try:
+                response = requests.get(url, params={'t':int(now.timestamp())}, timeout=(4, 7 + 5*attempt))
+                response.raise_for_status()
+                return response.json()
+            except (requests.Timeout, requests.ConnectionError):
+                if attempt:
+                    raise
+                print('网络超时，重试一次', flush=True)
     print(day, slot, flush=True)
     if slot == '14:43':
         try:
@@ -63,7 +69,9 @@ def sample():
         report = get('https://caiyingao.github.io/fund-quant/report.json')
         if [f['code'] for f in report['funds']] != list(FUNDS) or report['pulse']['base'] != report['generated']:
             raise ValueError('报告不匹配')
-        fixture.write_text(json.dumps(report))
+        temp = HOME/'base.tmp'
+        temp.write_text(json.dumps(report))
+        temp.replace(fixture)
     except (requests.RequestException, KeyError, ValueError):
         if not fixture.exists() or not '14:45' <= slot < '15:00':
             raise
@@ -72,8 +80,11 @@ def sample():
     print('基准', report['generated'], [f['latest'] for f in report['funds']], flush=True)
     if '14:45' <= slot < '15:00':
         pulse = local_tail(report)
-        valid = [r for r in pulse['funds'] if r.get('asOf') and (r.get('expires') or '') > pulse['generated']
-                 and r['asOf'] >= day+'T14:45' and r.get('estMove') is not None]
+        valid = [r for r in pulse['funds'] if r.get('signal') == '估算有效' and r.get('tone') == 'hold'
+                 and r.get('quality') in ('中', '较高') and (r.get('band') or 0) > 0
+                 and r.get('asOf') and (r.get('expires') or '') > pulse['generated']
+                 and day+'T14:45' <= r['asOf'] <= pulse['generated'] and r.get('estMove') is not None
+                 and (datetime.fromisoformat(pulse['generated'])-datetime.fromisoformat(r['asOf'])).total_seconds() <= 180]
         print('有效报价', len(valid))
         if len(valid)==5:
             tmp = HOME/'tail.tmp'

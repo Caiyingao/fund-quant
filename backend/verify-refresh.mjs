@@ -7,7 +7,7 @@ import { market, buildAllDecisions, validateReport } from './engine.mjs'
 import { referenceRisk, historicalStress } from '../frontend/src/portfolioRisk.ts'
 import { rememberEstimates, tailQuality } from './audit.mjs'
 const { planBuys, parseBudget } = await import('../frontend/src/conditions.ts')
-const { reportInterval } = await import('../frontend/src/report.ts')
+const { reportInterval, trustedClock } = await import('../frontend/src/report.ts')
 import { usePortfolio, retryTime } from '../frontend/src/portfolio.ts'
 
 const report = JSON.parse(readFileSync(new URL('../frontend/public/report.json', import.meta.url)))
@@ -36,6 +36,11 @@ console.log('Verified roster, snapshot dates, per-fund rollbacks and synchronize
 const day = funds[0].forDay
 const stamp = time => day + 'T' + time + ':00+08:00'
 const at = time => Date.parse(stamp(time))
+const serverTime = new Date(at('14:49')).toUTCString()
+assert(trustedClock(stamp('08:00'),serverTime,at('14:49')))
+assert(!trustedClock(stamp('08:00'),null,at('14:49')))
+assert(!trustedClock(stamp('08:00'),serverTime,at('14:44')))
+assert(!trustedClock(stamp('14:55'),serverTime,at('14:49')))
 assert.equal(reportInterval(at('10:00')), 60000)
 assert.equal(reportInterval(at('12:00')), 300000)
 assert.equal(reportInterval(at('14:50')), 30000)

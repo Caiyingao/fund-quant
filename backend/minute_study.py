@@ -9,7 +9,7 @@ import subprocess
 import numpy as np
 
 from intraday import BASKET, FACTORS, fit, assess, window
-from minute_data import TIMES, dates_for, HK_STOCKS, disclosed_hk_symbols
+from minute_data import latest_observation, fingerprint, TIMES, dates_for, HK_STOCKS, disclosed_hk_symbols
 from models import (
     MODEL_CATALOG,
     evaluate_implied_exposures,
@@ -350,6 +350,13 @@ if __name__ == "__main__":
     parser.add_argument("folder", type=Path)
     parser.add_argument("--summary", action="store_true")
     args = parser.parse_args()
+    manifest = args.folder / 'minute.sha256'
+    inputs = fingerprint(args.snapshot, args.folder)
+    if manifest.exists() and inputs != read(manifest):
+        raise ValueError('分钟数据或日线快照已变化，请使用匹配的快照或重新采集')
+    if not manifest.exists():
+        with manifest.open('x') as out:
+            json.dump(inputs, out, sort_keys=True)
     packet = prepare(read(args.snapshot), args.folder)
     stage_b = packet.pop("stageB", None)
     raw_result = json.loads(replay(packet))
@@ -358,6 +365,11 @@ if __name__ == "__main__":
             r for r in raw_result["full"]["results"] if r["time"] == "14:45"
         )
         raw_result["stageB"] = stage_b
+    if fingerprint(args.snapshot,args.folder) != inputs:
+        raise ValueError('分钟回放期间输入发生变化')
+    raw_result['inputSha256'] = inputs['sha256']
+    raw_result['sourceDates'] = {name: latest_observation(name,args.folder)
+                                 for name in ['pytdx','BaoStock','Yahoo','参考收盘']}
     result = json.dumps(raw_result, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     if args.summary:
         if packet["diagnostics"]["etfDays"] < len(packet["dates"])*0.95:

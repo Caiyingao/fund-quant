@@ -119,7 +119,7 @@ const fmt = (v: number | null | undefined, digits = 3) =>
         <span>{{ pct(r.drawdown, 2) }}</span>
       </div>
       <p class="tiny-note">
-        结论：新估值直接交易虽降 MAE，但回撤扩大；因果加权集成将共同区间 MAE 压至 {{ fmt(stageB.tradingAcceptance1445.weightedEnsemble.mae, 3) }}、P90 压至 {{ fmt(stageB.tradingAcceptance1445.weightedEnsemble.p90, 3) }}，且不损失交易收益。
+        相对正式基准，新估值直接交易的收益差为 {{ fmt(stageB.tradingAcceptance1445.newValuationDirect.gain - stageB.tradingAcceptance1445.approvedBaseline.gain, 2) }} 个百分点。加权集成的平均绝对误差为 {{ fmt(stageB.tradingAcceptance1445.weightedEnsemble.mae, 3) }} 个百分点，收益差为 {{ fmt(stageB.tradingAcceptance1445.weightedEnsemble.gain - stageB.tradingAcceptance1445.approvedBaseline.gain, 2) }} 个百分点。
       </p>
     </details>
 

@@ -15,6 +15,32 @@ const latest = computed(() => props.review?.daily?.[0])
 <template>
   <section class="panel lab">
     <h3>尾盘实测与策略验证</h3>
+    <template v-if="review?.score">
+      <div class="overview">
+        <strong>{{ review.score.version }} · 完整尾盘 {{ review.score.forwardSessions }} / {{ review.score.expected }} 日</strong>
+        <p>20 日到期买卖 {{ review.score.maturedSignals }} 笔 · {{ review.score.distinctRegimes }} 种市场环境</p>
+        <p v-for="c in review.score.checkpoints" :key="c.days">{{ c.days }} 日复核 · {{ c.day ?? '还需 ' + (c.days-review.score.forwardSessions) + ' 个完整交易日' }}</p>
+      </div>
+      <details>
+        <summary>信号复盘与晋升条件</summary>
+        <p>买后跌、卖后涨按净值方向计数。持有后涨跌达到 5% 单独列出，仅作观察。</p>
+        <p v-for="r in review.score.outcomes" :key="r.days">{{ r.days }} 日 · 到期 {{ r.actions }} 笔 · 买后跌 {{ r.wrongBuy }} · 卖后涨 {{ r.wrongSell }} · 持有后大涨 / 大跌 {{ r.missedRise }} / {{ r.missedDrop }}</p>
+        <p>两年等额定投 {{ review.score.equalDca ?? '—' }}% · 参数指纹 {{ review.score.parameters.slice(0,12) }}</p>
+        <p v-for="c in review.score.candidates" :key="c.candidateId">{{ c.candidateId }} · {{ c.reasons.join('，') || '待人工复核' }}</p>
+      </details>
+      <p :class="{warn:review.score.dailyEnd !== review.score.minuteEnd}">日线研究截至 {{ review.score.dailyEnd }} · 分钟研究截至 {{ review.score.minuteEnd }} · 五基六时点齐全至 {{ review.score.pairedEnd ?? '待核实' }}{{ review.score.dailyEnd !== review.score.minuteEnd ? '，跨期结果不可直接比较' : '' }}</p>
+    </template>
+    <p v-for="s in review?.sources?.filter(x=>x.alert)" class="warn" :key="s.name">{{ s.name }} 连续失败 {{ s.failures }} 次</p>
+    <details v-if="review?.sources?.length">
+      <summary>数据源状态与期指换月</summary>
+      <p v-for="s in review.sources" :key="s.name">{{ s.name }} · {{ s.status }} · 最近成功 {{ s.success ?? '—' }} · 连续失败 {{ s.failures }} 次</p>
+      <p v-for="(end, name) in review.score?.sourceDates" :key="name">离线 {{ name }} · 最近样本 {{ end ?? '—' }}</p>
+      <template v-if="review.derivatives">
+        <p>{{ review.derivatives.day }} · 沪深融资余额 {{ review.derivatives.margin ?? '—' }} 亿元</p>
+        <p>主力 {{ review.derivatives.contract ?? '—' }} 基差 {{ review.derivatives.basis ?? '—' }}% · 近月 {{ review.derivatives.near ?? '—' }} 基差 {{ review.derivatives.nearBasis ?? '—' }}%</p>
+        <p v-if="review.derivatives.roll" class="warn">主力合约发生切换，基差变化包含期限差异。</p>
+      </template>
+    </details>
     <div class="overview">
       <strong>{{ latest?.day ?? '等待交易日' }} · {{ latest?.at ? latest.at + ' 冻结' : '未留存尾盘快照' }}</strong>
       <p>截至 {{ review?.quality?.end ?? '—' }}，14:50 前五只估算齐全 {{ review?.quality?.byCutoff ?? 0 }} / {{ review?.quality?.sessions ?? 0 }} 天。按生成时间统计，送达时间未核实。</p>
@@ -49,7 +75,7 @@ const latest = computed(() => props.review?.daily?.[0])
       </div>
       <details>
         <summary>逐段比较与降级条件</summary>
-        <p>各以 1 万元起步，等权持有一次买完，定投每段投入 1,000 元直至用完。其他方案每 20 个共同净值日调整，使用此前 60 日数据，次日按净值模拟成交。赎回费假设 0.5%，高费情景 1.5%。忽略到账等待，现金不计息。</p>
+        <p>各以 1 万元起步，等权持有一次买完，定投每段投入 1,000 元直至用完。其他方案每 20 个共同净值日调整，使用此前 60 日数据，次日按净值模拟成交。赎回费假设 0.5%，高费情景 1.5%。卖出回款从下一轮调仓起可用，现金不计息。</p>
         <p>同时站上短期与 60 日均线的基金达到 4 只、2～3 只、少于 2 只时，目标总仓位分别为 90%、60%、30%。组合回撤达到 10% 再减半。动态方案结合动量、波动与相关性，单只上限 30%。</p>
         <p>动态 20 日连续三段落后分档等权，下一段改用等权。每段按前 19 日已知收益判断，本期共降级 {{ study.rows[6].pauses }} 次。稳健条件为三组动态参数均跑赢分档等权且最大回撤不扩大。</p>
         <div class="line small"><span>起始日</span><span>环境</span><span>降级版</span><span>分档等权</span></div>

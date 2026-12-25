@@ -1,3 +1,4 @@
+import rules from '../frontend/src/params.json' with { type: 'json' }
 // Local close-based comparison. No browser, account, network calls or real orders.
 import { readFileSync } from 'node:fs'
 import { decisionInputs, allocateDecisions, calibrateLots, lotFeeRate } from './engine.mjs'
@@ -174,7 +175,7 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
         const h = row.holding
         const entry = portfolio.funds[code]
         // Roll the profit-protection state forward from confirmed closes alone.
-        entry.armed = h.netProfit >= 0 && (h.armed || h.netReturnPct >= 10)
+        entry.armed = h.netProfit >= 0 && (h.armed || h.netReturnPct >= rules.armReturnPct)
         entry.peakProfit = entry.armed ? Math.max(h.peakProfit, h.netProfit) : 0
         entry.halfDone = entry.armed && h.halfDone
         // Feed confirmed advice to the same allocator. No simulated intraday ticks.
@@ -521,7 +522,19 @@ const commonCurves = Object.fromEntries(modes.map(mode => {
 }))
 // Count distinct strategy + variant configurations actually evaluated in this pipeline
 // (9 modes * sensitivity variants + 3 layers + 6 MA500 + 5 deposits + 3 scale folds + 2 staged + 2 trim = 48 trials)
+// Same 50,000 starting wealth. Reserve each fund's cash until it is eligible.
+function equalDcaReturn(start, end) {
+  const values = codes.map(code => {
+    const firstFill = Math.max(start, join[code]) + 1
+    const fills = []
+    for (let i = firstFill; i <= end; i += 20) fills.push(i)
+    if (!fills.length) return 10000
+    return fills.reduce((total, i) => total + 10000 / fills.length * nav(code, end) / nav(code, i), 0)
+  })
+  return cents((values.reduce((a,b) => a+b, 0) / 50000 - 1) * 100)
+}
 const governanceAndOverfit = buildGovernanceAndOverfit({
+  equalDcaGain: equalDcaReturn(begin, last),
   twoYearCurves: result.extendedCurves,
   commonCurves,
   twoYearTrades: result.extendedTrades,

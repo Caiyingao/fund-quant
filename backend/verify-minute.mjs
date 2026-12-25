@@ -8,6 +8,11 @@ import { instantPulse, refreshPrices } from '../frontend/src/instant.ts'
 
 const study = JSON.parse(readFileSync(new URL('../frontend/src/minute-study.json', import.meta.url)))
 const { diagnostics, rolling, full, flat, early, late } = study
+const daily = JSON.parse(readFileSync(new URL('../frontend/src/research.json', import.meta.url)))
+assert.match(study.inputSha256, /^[a-f0-9]{64}$/)
+assert(study.pairedEnd <= study.end && study.pairedEnd >= study.start)
+if (study.end !== daily.full.end || study.pairedEnd !== study.end)
+  console.warn('::warning::日线、分钟、完整配对截止日',daily.full.end,study.end,study.pairedEnd)
 const times = ['14:00', '14:30', '14:40', '14:45', '14:50', '14:55']
 assert(diagnostics.etfDays >= study.days * 0.95 && study.days > 440)
 assert(diagnostics.closes >= diagnostics.etfDays*7 && diagnostics.maxCloseError <= 0.5)
@@ -64,7 +69,8 @@ if (study.stageB) {
       }
     }
   }
-  assert(tradingAcceptance1445.approvedBaseline.gain > tradingAcceptance1445.newValuationDirect.gain)
+  assert.equal(tradingAcceptance1445.approvedBaseline.gain, diagnostics.original.gain)
+  assert.deepEqual(tradingAcceptance1445.newValuationDirect, full.results.find(r => r.time === '14:45'))
   for (const k of ['approvedBaseline', 'newValuationDirect', 'dynamicSelector', 'weightedEnsemble', 'driftBandProtected']) {
     const row = tradingAcceptance1445[k]
     assert(row && row.time === '14:45' && Number.isFinite(row.gain) && row.drawdown <= 0)
@@ -158,6 +164,8 @@ const git = (_, args) => {
 }
 const missing = () => { throw Error('unavailable') }
 const readApi = () => ({ sha, encoding: 'base64', content: Buffer.from('{"origin":"api"}').toString('base64') })
+assert.match(verifiedBook(git, missing).bookSha, /^[0-9a-f]{40}$/)
+assert.equal(verifiedBook(missing, readApi).bookSha, sha)
 assert.equal(verifiedBook(git, missing).book.origin, 'commit')
 assert.equal(verifiedBook(missing, readApi).book.origin, 'api')
 assert.equal(verifiedBook(() => 'invalid', readApi).book.origin, 'api')

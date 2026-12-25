@@ -1,3 +1,4 @@
+import params from '../frontend/src/params.json' with { type: 'json' }
 // Tasks 06 & 07: Strategy/model version governance, promotion/rollback drills,
 // pre-registered experiment ledger (retaining failures), DSR, PBO (CSCV), block bootstrap & fragility.
 import assert from 'node:assert/strict'
@@ -15,24 +16,7 @@ export const STRATEGY_REGISTRY = [
     codeCommit: 'd567ad5',
     scope: APPROVED_FUND_CODES,
     description: '三态滞回风控（LOSS 企稳/转强补仓 · PENDING 观察 · ARMED 利润保护 · 绝不带亏卖出）',
-    params: {
-      armReturnPct: 10.0,
-      safeFloorPct: 3.0,
-      floorBandHighPct: 6.0,
-      halfPeakPct: 20.0,
-      halfKeepRatio: 0.50,
-      downConfirmDays: 2,
-      stableCooldownDays: 10,
-      maFast: 20,
-      maSlow: 60,
-      stableAllocPct: 10.0,
-      strongAllocPct: 20.0,
-      highVolDiscount: 0.50,
-      dailyCapPct: 30.0,
-      rolling20dCapPct: 50.0,
-      fundConcCapPct: 30.0,
-      minOrderYuan: 10.0,
-    },
+    params,
   },
   {
     id: 'quote-ridge-v1.0',
@@ -344,6 +328,8 @@ export function evaluatePromotion(candidateId, metrics = {}) {
   if (regimes < g.minDistinctRegimes) {
     reasons.push(`经历市场状态仅 ${regimes}/${g.minDistinctRegimes} 类`)
   }
+  if (!Number.isFinite(coverage)) reasons.push('缺少可核验的尾盘覆盖率')
+  if (!Number.isFinite(metrics.equalDcaGain)) reasons.push('缺少同期等额定投对照')
   if (coverage !== null && coverage < g.minTailCoverageRate) {
     reasons.push(`尾盘有效覆盖率 ${(coverage * 100).toFixed(1)}% 低于 ${(g.minTailCoverageRate * 100).toFixed(0)}%`)
   }
@@ -354,10 +340,10 @@ export function evaluatePromotion(candidateId, metrics = {}) {
     reasons.push(`修正夏普 DSR=${metrics.dsr.toFixed(3)} 低于门槛 ${g.minDsrWhenReliable}`)
   }
   if (Number.isFinite(metrics.sharpe) && Number.isFinite(metrics.baselineSharpe) && metrics.sharpe <= metrics.baselineSharpe) {
-    reasons.push(`样本外夏普 ${metrics.sharpe.toFixed(2)} 未优于现行正式版 ${metrics.baselineSharpe.toFixed(2)}`)
+    reasons.push(`同期夏普 ${metrics.sharpe.toFixed(2)} 未优于现行正式版 ${metrics.baselineSharpe.toFixed(2)}`)
   }
   if (Number.isFinite(metrics.gain) && Number.isFinite(metrics.equalDcaGain) && metrics.gain <= metrics.equalDcaGain) {
-    reasons.push(`样本外扣费收益 ${metrics.gain.toFixed(2)}% 未优于等额定投 ${metrics.equalDcaGain.toFixed(2)}%`)
+    reasons.push(`同期扣费收益 ${metrics.gain.toFixed(2)}% 未优于等额定投 ${metrics.equalDcaGain.toFixed(2)}%`)
   }
   if (Number.isFinite(metrics.drawdown) && Number.isFinite(metrics.baselineDrawdown) &&
       metrics.drawdown < metrics.baselineDrawdown) {
@@ -783,6 +769,8 @@ export function buildGovernanceAndOverfit({
   validation,
   fullResults,
   twoYearResults,
+  equalDcaGain,
+  evidenceByVersion = {},
   totalTrialsExecuted,
   dataEnd,
 }) {
@@ -822,18 +810,13 @@ export function buildGovernanceAndOverfit({
   }
 
   const base2y = twoYearResults.find(r => r.mode === 'base')
-  const hold2y = twoYearResults.find(r => r.mode === 'hold')
-  const forwardDays = dataEnd > PROMOTION_POLICY.prospectiveAnchor ? 1 : 0
   const candidateEvaluations = STRATEGY_REGISTRY
     .filter(v => v.status === 'candidate_simulation' && twoYearResults.some(r => r.mode === v.baseMode))
     .map(v => {
       const m = twoYearResults.find(r => r.mode === v.baseMode)
       const dsr = dsrByMode[v.baseMode]
       return evaluatePromotion(v.id, {
-        forwardSessions: forwardDays,
-        maturedSignals: 0,
-        distinctRegimes: 1,
-        tailCoverageRate: null,
+        ...evidenceByVersion[v.id],
         pbo: pboTwoYears.pbo,
         pboReliable: pboTwoYears.reliable,
         dsr: dsr?.dsr,
@@ -841,7 +824,7 @@ export function buildGovernanceAndOverfit({
         sharpe: m.sharpe,
         baselineSharpe: base2y.sharpe,
         gain: m.gain,
-        equalDcaGain: hold2y.gain,
+        equalDcaGain,
         drawdown: m.drawdown,
         baselineDrawdown: base2y.drawdown,
       })
@@ -856,6 +839,7 @@ export function buildGovernanceAndOverfit({
       versions: STRATEGY_REGISTRY.map(({ id, role, status, baseMode, trainCutoff, dataVersion, codeCommit, scope, description }) => ({
         id, role, status, baseMode, trainCutoff, dataVersion, codeCommit, scope, description,
       })),
+      equalDcaGain,
       evaluations: candidateEvaluations,
       drills: runRollbackDrills(),
     },

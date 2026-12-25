@@ -1,3 +1,5 @@
+import rules from '../frontend/src/params.json' with { type: 'json' }
+import { constantExposure } from './strategies.mjs'
 import { commonWindow } from './nav-window.mjs'
 // All state below belongs to hypothetical accounts. There is no broker or GitHub write path.
 import { appendFileSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
@@ -96,6 +98,7 @@ function fill(s,i,lag,stress){
       if(sell>=.3*n)e.halfDone=true
       if(!e.lots.length)Object.assign(e,{armed:false,halfDone:false,peakProfit:0,episode:undefined})
     }
+    if (o.transition) Object.assign(e, o.transition)
     s.trades++
   }
   s.orders=[]
@@ -126,23 +129,23 @@ function step(s,i,lag=2,stress=0,plan=true){
   s.age++
   if(!plan || mode==='hold'||mode==='cash')return
   let cash=p.cashPool
-  function order(j,buy,sell,episode){
+  function order(j,buy,sell,episode,transition){
     buy=Math.min(cash,round(Math.max(0,buy)))
     if(buy>=10){
-      s.orders.push({j,buy,episode})
+      s.orders.push({j,buy,episode,transition})
       cash=round(cash-buy)
     }else if(sell>0){
       const lots=p.funds[codes[j]].lots
       const free=sum(lots.filter(l=>Date.parse(day)-Date.parse(l.confirmDate)>=7*86400000).map(l=>l.shares))
       const count=round(Math.min(free,sell))
-      if(count>0)s.orders.push({j,sell:count})
+      if(count>0)s.orders.push({j,sell:count,transition})
     }
   }
   if(mode==='current'){
     const rows=decisionInputs(tape[i],{day,rows:[],status:'收盘回放'},p)
     for(const r of rows){
       const h=r.holding,e=p.funds[r.fund.code]
-      e.armed=h.netProfit>=0 && (h.armed||h.netReturnPct>=10)
+      e.armed=h.netProfit>=0 && (h.armed||h.netReturnPct>=rules.armReturnPct)
       e.peakProfit=e.armed?Math.max(h.peakProfit,h.netProfit):0
       e.halfDone=e.armed && h.halfDone
       Object.assign(r,r.confirmedAdvice,{isLiveDecision:true})
@@ -159,6 +162,7 @@ function step(s,i,lag=2,stress=0,plan=true){
   }
   const w=weights[i-60][mode]
   if(w)assert(w.every(x=>x>=0 && Number.isFinite(x)) && Math.abs(sum(w)-1)<1e-6)
+  const transitions = []
   const targets=tape[i].map((f,j)=>{
     const e=p.funds[f.code], a=f.series, [,price,ma,long]=a.at(-1)
     const above=a.slice(-3).every(r=>r[1]>r[2]), sigma=f.volatility.sigma20/100
@@ -171,16 +175,13 @@ function step(s,i,lag=2,stress=0,plan=true){
       e.peak=Math.max(e.peak,price)
       const shock=(hot && bounce<0) || price/e.peak-1 < -Math.max(.06,3*sigma) || bounce < -Math.max(.05,2*sigma)
       if(shock && age>=(e.next??0) && e.stage<2){
-        e.stage++
-        e.next=age+5
-        e.peak=price
-        return -amounts[j]*(e.stage===1?.25:1/3)
+        transitions[j] = { stage: e.stage + 1, next: age + 5, peak: price }
+        return -amounts[j] * (e.stage === 0 ? .25 : 1/3)
       }
       if(!hot && above && slope && age>=(e.next??0) && bounce<Math.max(.08,3*sigma)){
-        e.stage=Math.max(0,e.stage-1)
-        e.next=age+5
-        e.peak=price
-        return Math.max(0,capital*(1-.25*e.stage)/5-amounts[j])
+        const stage = Math.max(0, e.stage - 1)
+        transitions[j] = { stage, next: age + 5, peak: price }
+        return Math.max(0,capital*(1-.25*stage)/5-amounts[j])
       }
       return 0
     }
@@ -189,7 +190,7 @@ function step(s,i,lag=2,stress=0,plan=true){
     return signals[mode] && age%5===0 ? Math.min(500,Math.max(0,capital*.3-amounts[j])):0
   })
   const scale=Math.min(1,cash/Math.max(.01,sum(targets.filter(x=>x>0))))
-  targets.forEach((x,j)=>{if(Math.abs(x)>=10)order(j,x*scale,-x/nav[i][j])})
+  targets.forEach((x,j)=>{if(Math.abs(x)>=10)order(j,x*scale,-x/nav[i][j],undefined,transitions[j])})
 }
 function stats(s){
   return {name:names[s.mode],value:round(s.value),gain:round(100*(s.value/s.start-1)),dd:round(s.dd),
@@ -198,8 +199,15 @@ function stats(s){
 }
 function replay(mode,start,lag,stress){
   const s=seed(mode,start)
-  for(let i=start;i<=end;i++)step(s,i,lag,stress,i<end)
-  return stats(s)
+  let timed = 1, exposure = 0
+  for (let i = start; i <= end; i++) {
+    step(s, i, lag, stress, i < end)
+    if (i === end) break
+    const fraction = sum(codes.map((code, j) => shares(s.p.funds[code])*nav[i][j])) / s.value
+    exposure += fraction
+    timed *= 1 + fraction * avg(nav[i+1].map((price, j) => price/nav[i][j] - 1))
+  }
+  return {...stats(s), usage:round(100*exposure/(end-start)), timed:round(100*(timed-1))}
 }
 const variants=[[60,1,0],[60,3,.001],[80,2,0],[100,2,0]]
 const controls=variants.map(args=>replay('hold',...args).value)
@@ -207,7 +215,35 @@ const rows=Object.keys(names).map(mode=>{
   const r=replay(mode,60,2,0)
   return {...r,stress:variants.map((args,k)=>round(replay(mode,...args).value-controls[k]))}
 })
-for(const row of rows)row.delta=round(row.value-rows[0].value)
+const passive = [1]
+for (let i = 61; i <= end; i++) {
+  const daily = avg(nav[i].map((price, j) => price / nav[i-1][j]))
+  passive.push(passive.at(-1) * daily)
+}
+for (const row of rows) {
+  row.delta = round(row.value - rows[0].value)
+  row.matched = constantExposure(passive, row.usage).gain
+  row.excess = round(row.gain - row.matched)
+  row.exposureEffect = round(row.matched - rows[0].gain)
+  row.timing = round(row.timed - row.matched)
+  row.selectionNet = round(row.gain - row.timed)
+}
+// Isolated process, historical runs only. No parameter selection or persistence.
+const sensitivity = []
+for (const key of ['armReturnPct','safeFloorPct','floorBandHighPct','halfPeakPct','maxSigma',
+                   'stableAllocPct','strongAllocPct','dailyCapPct','fundConcCapPct']) {
+  const initial = rules[key]
+  try {
+    for (const factor of [.5, .75, 1.25, 1.5]) {
+      rules[key] = initial * factor
+      const { gain, dd, trades } = replay('current', 60, 2, 0)
+      const rank = 1 + rows.filter(r => r.name !== names.current && r.gain > gain).length
+      sensitivity.push({ key, factor, gain, dd, rank, trades })
+    }
+  } finally {
+    rules[key] = initial
+  }
+}
 assert(rows[1].gain===0 && rows[0].trades===0 && rows[2].buys===sum(Object.entries(released).filter(([d])=>+d<end-60).map(([,a])=>a)))
 const file=join(process.env.RUNNER_TEMP,'fund-quant-arena.json')
 const day=dates[end]
@@ -237,7 +273,7 @@ if(last!==day){
 }
 const coverage=dates.slice(60,-1).filter(d=>Number.isFinite(report.volumeHeat?.[d])).length
 delete report.volumeHeat
-report.review.arena={coverage,start:dates[60],day,rows,forecasts,breadth:report.breadth??null,
+report.review.arena={sensitivity,coverage,start:dates[60],day,rows,forecasts,breadth:report.breadth??null,
   forward:{start:league.start,days:league.log.length,missed:league.missed,rows:league.accounts.map(stats)}}
 delete report.breadth
 writeFileSync(path,JSON.stringify(report))

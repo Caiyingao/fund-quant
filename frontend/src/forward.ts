@@ -54,6 +54,7 @@ export function walkForward(funds: Fund[]) {
     const returns: number[] = []
     const lagged: number[] = []
     const targets: number[][] = []
+    const orders: number[][] = []
     for (const [k, { t, choices }] of plans.entries()) {
       const before = value(t)
       const underperform = policy === 'guard' && k >= 3 &&
@@ -70,15 +71,26 @@ export function walkForward(funds: Fund[]) {
         for (let i = 0; i < 5; i++) shares[i] += tranche / 5 / navs[i][t]
         cash -= tranche
       } else if (policy !== 'hold' || !k) {
-        // One rebalance per 20 sessions. Model half-percent redemption friction on all exits.
-        const delta = w.map((x, i) => before * x - shares[i] * navs[i][t])
-        const sold = -sum(delta.filter(x => x < 0))
-        costs += sold * fee
-        cash += sold * (1 - fee)
-        const buys = sum(delta.filter(x => x > 0))
-        const scale = buys ? Math.min(1, cash / buys) : 0
-        delta.forEach((x, i) => { shares[i] += (x > 0 ? x * scale : x) / navs[i][t] })
-        cash = Math.max(0, cash - buys * scale)
+        // Fix cash orders and redemption units at the prior close. Proceeds are
+        // included in wealth at T and become spendable before the next 20-day cycle.
+        const available = cash
+        const prior = value(t - 1)
+        const delta = w.map((weight, i) => prior * weight - shares[i] * navs[i][t - 1])
+        const requested = sum(delta.filter(amount => amount > 0))
+        const scale = requested ? Math.min(1, available / requested) : 0
+        cash = Math.max(0, available - requested * scale)
+        orders.push(delta.map((amount, i) => amount >= 0 ? amount * scale : amount / navs[i][t - 1]))
+        delta.forEach((amount, i) => {
+          if (amount >= 0) {
+            shares[i] += amount * scale / navs[i][t]
+          } else {
+            const units = Math.min(shares[i], -amount / navs[i][t - 1])
+            const proceeds = units * navs[i][t]
+            shares[i] -= units
+            costs += proceeds * fee
+            cash += proceeds * (1 - fee)
+          }
+        })
       }
       for (let d = t; d < t + 20; d++) {
         const v = value(d)
@@ -89,7 +101,7 @@ export function walkForward(funds: Fund[]) {
       returns.push(value(t + 20) / before - 1)
     }
     worst = Math.min(worst, value(end) / peak - 1)
-    return { lagged, gain: round(value(end) / 100 - 100), drawdown: round(100 * worst), fees: round(costs), pauses, returns, targets }
+    return { orders, lagged, gain: round(value(end) / 100 - 100), drawdown: round(100 * worst), fees: round(costs), pauses, returns, targets }
   }
   // Equal-weight control holds the same planned risk budget before the drawdown brake.
   const control = replay('exposure', 0.005)
@@ -102,7 +114,7 @@ export function walkForward(funds: Fund[]) {
     rows: results.map(({ gain, drawdown, fees, pauses }, i) => ({ label: labels[i], gain, drawdown, fees, pauses })),
     robust: runs.every(x => x.gain > control.gain && x.drawdown >= control.drawdown),
     periods: plans.map(({ t, choices }, k) => ({ day: days[t], regime: choices[1].regime,
-      gain: round(guarded.returns[k] * 100), control: round(control.returns[k] * 100), weights: guarded.targets[k] })) }
+      gain: round(guarded.returns[k] * 100), control: round(control.returns[k] * 100), weights: guarded.targets[k], orders: guarded.orders[k] })) }
 }
 
 // Independent event comparisons, never inferred from changes in portfolio value.

@@ -1,3 +1,4 @@
+import { syncFixture } from './nav-window.mjs'
 // Offline verification for Stage A: Task 05 (tail snapshot calibration & delivery classification),
 // Task 06 (strategy version registry, promotion gates, rollback drills & ledger preservation),
 // Task 07 (experiment ledger retaining failures, DSR, PBO CSCV, block bootstrap & fragility checks).
@@ -22,6 +23,7 @@ import {
 
 // 1. Task 05: Enriched immutable tail snapshot, version deduplication & browser/local exclusion
 const report = JSON.parse(readFileSync(new URL('../frontend/public/report.json', import.meta.url), 'utf8'))
+syncFixture(report)
 const day = report.funds[0].forDay
 const t = hhmmss => `${day}T${hhmmss}+08:00`
 Object.assign(report.pulse, { day, generated: t('14:46:12'), session: '尾盘', source: 'actions' })
@@ -47,6 +49,9 @@ for (const field of ['day', 'at', 'code', 'version', 'quoteSource', 'quoteTime',
   assert(field in snap0, `Missing required snapshot field: ${field}`)
 }
 assert.equal(snap0.version, 'trade-v1.0')
+assert.match(snap0.trace.parameters, /^[0-9a-f]{64}$/)
+assert.match(snap0.trace.book, /^[0-9a-f]{40}$/)
+assert.match(snap0.trace.input, /^[0-9a-f]{64}$/)
 assert.equal(snap0.quoteSource, 'actions')
 assert.equal(snap0.quoteTime, t('14:45:50'))
 assert.equal(snap0.calcTime, t('14:46:12'))
@@ -74,6 +79,8 @@ v2Report.strategyVersion = 'cand-mix-v1'
 v2Report.pulse.funds[0].estMove = 1.45
 const revMulti = reconcile(v2Report, rev1.records, Date.parse(t('14:48:00')))
 assert.equal(revMulti.records.length, 10)
+assert.deepEqual(revMulti.records.find(r=>r.version==='trade-v1.0').trace, snap0.trace)
+assert.notEqual(revMulti.records.find(r=>r.version==='cand-mix-v1').trace.parameters, snap0.trace.parameters)
 assert.equal(revMulti.records.filter(r => r.version === 'trade-v1.0').length, 5)
 assert.equal(revMulti.records.filter(r => r.version === 'cand-mix-v1').length, 5)
 
@@ -176,3 +183,23 @@ assert.equal(frag.singleTradeDependent, true)
 assert.equal(frag.startOffsetFragile, true)
 assert.equal(frag.costPerturbationDragPct, 2.5)
 console.log('Verified Task 07: failed-experiment retention, DSR, 70-split CSCV PBO, block bootstrap & fragility diagnostics')
+
+// A changed parameter set, incomplete cohort or late batch cannot inherit credit.
+const { scoreForward, paramHash } = await import('./evidence.mjs')
+const calendar = Array.from({length: 122}, (_, i) =>
+  new Date(Date.UTC(2027,0,i+1)).toISOString().slice(0,10))
+const ledger = calendar.flatMap((day,i) => report.funds.map(({code}) => ({
+  day, code, version:'trade-v1.0', at:i===120?'14:51:00':'14:46:00', quoteTime:day+'T14:45:20+08:00',
+  move:1, verdict:'buy', forward:[0,1,2,-1],
+  trace:{parameters:i===121?'other':paramHash,regime:i%2?'上行':'下行'},
+})))
+const proof = scoreForward(ledger, calendar, 'trade-v1.0', paramHash)
+assert.equal(proof.forwardSessions,120)
+assert.equal(proof.distinctRegimes,2)
+assert.equal(proof.checkpoints[2].day,calendar[119])
+assert.equal(proof.outcomes[2].wrongBuy,600)
+assert.equal(scoreForward(ledger,calendar,'cand-mix-v1',paramHash).forwardSessions,0)
+assert.equal(scoreForward(ledger.slice(1),calendar,'trade-v1.0',paramHash).forwardSessions,119)
+
+assert.equal(paramHash,'a3ce287ddb097d373cd473434ea864ca226714e03cd05f02c6c659198eca4272',
+  'trade-v1.0 parameters frozen. Register a new version before changing live thresholds.')

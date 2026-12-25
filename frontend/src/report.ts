@@ -262,10 +262,12 @@ export interface FrozenSnapshotRecord {
 }
 
 interface ContestRow {
+  matched?: number; excess?: number; exposureEffect?: number; timing?: number; selectionNet?: number
   name: string; gain: number; dd: number; loss: number; turn: number; buys: number; usage: number
   value: number; fees: number; trades: number; breakEven: string | null; stress?: number[]
 }
 export interface Arena {
+  sensitivity?: { key: string; factor: number; gain: number; dd: number; rank: number; trades: number }[]
   coverage: number
   start: string; day: string; rows: ContestRow[]
   forecasts: { days: number; brier?: number; baseline?: number; values: number[] | null; median?: number[] | null }[]
@@ -274,6 +276,15 @@ export interface Arena {
   forward: { start: string; days: number; missed: number; rows: ContestRow[] }
 }
 export interface SignalReview {
+  sources?: { name: string; latest: string | null; success: string | null; failures: number; status: string; alert: boolean }[]
+  derivatives?: { day: string; contract?: string; basis?: number; near?: string; nearBasis?: number; roll?: boolean; margin?: number }
+  score?: {
+    version: string; parameters: string; sourceDates?: Record<string, string | null>; pairedEnd?: string; dailyEnd: string; minuteEnd: string; expected: number; forwardSessions: number
+    maturedSignals: number; distinctRegimes: number; equalDca?: number
+    checkpoints: {days: number; day: string | null}[]
+    outcomes: {days: number; actions: number; wrongBuy: number; wrongSell: number; missedRise: number; missedDrop: number}[]
+    candidates: {candidateId: string; reasons: string[]}[]
+  }
   arena?: Arena
   quality?: { end: string | null; sessions: number; complete: number; byCutoff: number; count: number
     missing: number; mae: number | null; bias: number | null; p90: number | null; outside: number
@@ -350,6 +361,12 @@ export function validateReport(content: Report, previous?: Report) {
   content.portfolio = parsePortfolio(content.portfolio)
 }
 
+export function trustedClock(generated: string, httpDate: string | null, now = Date.now()) {
+  const server = Date.parse(httpDate ?? '')
+  return Number.isFinite(server) && Math.abs(server - now) <= 60000 &&
+    Date.parse(generated) <= server + 60000
+}
+
 export function useReport() {
   const data = shallowRef<Report>()
   const code = shallowRef(localStorage.getItem('fundquant-code') || '')
@@ -380,13 +397,15 @@ export function useReport() {
       if (!res.ok) throw new Error(String(res.status))
       const content: Report = await res.json()
       validateReport(content, published)
+      const trusted = trustedClock(content.generated, res.headers.get('Date'))
       const initial = !published
       published = content
       const local = data.value?.pulse
-      const view = local?.source === 'browser' && local.base === content.generated &&
+      const view = trusted && local?.source === 'browser' && local.base === content.generated &&
         local.generated >= content.pulse!.generated ? { ...content, pulse: local } : content
       data.value = view
-      error.value = false
+      error.value = !trusted
+      if (!trusted) return '无法核准设备时间，行情仅供参考'
       if (manual || initial) {
         const result = await refreshPrices(view)
         if (result.pulse) data.value = { ...view, pulse: result.pulse }

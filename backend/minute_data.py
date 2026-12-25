@@ -1,5 +1,6 @@
 """Optional offline acquisition. Keep all raw quotes outside the public repository."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import time
@@ -133,23 +134,37 @@ def fetch_stocks(snapshot, folder):
     try:
         for i, (sym, days) in enumerate(sorted(spans.items())):
             dest = folder / (sym + "-stock.json")
-            if dest.exists():
-                data = json.loads(dest.read_text())
-                if data["start"] <= min(days) and data["end"] >= max(days):
-                    continue
-            bars = {}
-            time.sleep(0.25)
-            rs = bs.query_history_k_data_plus(sym[:2]+"."+sym[2:], "date,time,close,volume",
-                 start_date=min(days), end_date=max(days), frequency="5", adjustflag="2")
-            while rs.error_code == "0" and rs.next():
-                day, stamp, price, volume = rs.get_row_data()
-                at = stamp[8:10] + ":" + stamp[10:12]
-                if day in days and at in TIMES + ["15:00"] and float(price)>0 and float(volume)>0:
-                    bars.setdefault(day, {})[at] = float(price)
-            print(i+1, "/", len(spans), sym, len(bars), rs.error_code)
-            if rs.error_code != "0":
-                raise ConnectionError(rs.error_msg)
-            dest.write_text(json.dumps(dict(start=min(days), end=max(days), bars=bars), allow_nan=False))
+            data = json.loads(dest.read_text()) if dest.exists() else None
+            if data and data["start"] <= min(days) and data["end"] >= max(days):
+                continue
+            def download(start):
+                bars = {}
+                time.sleep(0.25)
+                rs = bs.query_history_k_data_plus(sym[:2]+"."+sym[2:], "date,time,close,volume",
+                     start_date=start, end_date=max(days), frequency="5", adjustflag="2")
+                while rs.error_code == "0" and rs.next():
+                    day, stamp, price, volume = rs.get_row_data()
+                    at = stamp[8:10] + ":" + stamp[10:12]
+                    if day in days and at in TIMES + ["15:00"] and float(price)>0 and float(volume)>0:
+                        bars.setdefault(day, {})[at] = float(price)
+                if rs.error_code != "0":
+                    raise ConnectionError(rs.error_msg)
+                return bars
+
+            old = data['bars'] if data and data['start'] <= min(days) else {}
+            overlap = max((d for d in old if d in days and '15:00' in old[d]), default=None)
+            bars = download(overlap or min(days))
+            if overlap:
+                if bars.get(overlap, {}).get('15:00') == old[overlap]['15:00']:
+                    bars = {**old, **bars}
+                else:
+                    bars = download(min(days))
+            if not bars and old:
+                raise ValueError(sym + ' 更新为空，保留原始数据')
+            print(i+1, "/", len(spans), sym, len(bars), flush=True)
+            tmp = dest.with_suffix('.tmp')
+            tmp.write_text(json.dumps(dict(start=min(days), end=max(bars, default=min(days)), bars=bars), allow_nan=False))
+            tmp.replace(dest)
     finally:
         bs.logout()
 
@@ -270,6 +285,38 @@ def save_hk(folder, sym):
     }
 
 
+def fingerprint(snapshot, folder):
+    files = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+             for p in sorted(folder.glob('*.json')) if p.name != 'feed-health.json'}
+    files['@daily'] = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+    key = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+    return dict(sha256=key, files=files)
+
+
+def latest_observation(source, folder):
+    if source == 'pytdx':
+        return max((f.stem for f in folder.glob('????-??-??.json')
+                    if set(BASKET) <= json.loads(f.read_text()).keys()), default=None)
+    pattern = {'Yahoo':'*-archive.json', 'BaoStock':'*-stock.json', '参考收盘':'*-raw.json'}[source]
+    ends = []
+    for file in folder.glob(pattern):
+        series = json.loads(file.read_text())
+        if source == 'BaoStock':
+            series = series['bars']
+        if series:
+            ends.append(max(series))
+    return max(ends, default=None)
+
+
+def acquire(args):
+    if args.hong_kong:
+        fetch_hk(args.folder, json.loads(args.snapshot.read_text()))
+    elif args.references:
+        references(args.folder)
+    else:
+        (fetch_stocks if args.stocks else fetch)(json.loads(args.snapshot.read_text()), args.folder)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("snapshot", type=Path)
@@ -278,11 +325,21 @@ if __name__ == "__main__":
     parser.add_argument("--references", action="store_true")
     parser.add_argument("--hong-kong", action="store_true")
     args = parser.parse_args()
-    if args.hong_kong:
-        snap = json.loads(args.snapshot.read_text()) if args.snapshot.exists() else None
-        fetch_hk(args.folder, snap)
-        raise SystemExit(0)
-    if args.references:
-        references(args.folder)
-        raise SystemExit(0)
-    (fetch_stocks if args.stocks else fetch)(json.loads(args.snapshot.read_text()), args.folder)
+    from datetime import date
+    from source_health import update
+    source = 'Yahoo' if args.hong_kong else '参考收盘' if args.references else 'BaoStock' if args.stocks else 'pytdx'
+    args.folder.mkdir(exist_ok=True, parents=True)
+    success = False
+    latest = None
+    try:
+        acquire(args)
+        latest = latest_observation(source, args.folder)
+        if not latest:
+            raise ValueError(source + " 没有有效日期")
+        result = fingerprint(args.snapshot, args.folder)
+        (args.folder / 'minute.sha256').write_text(json.dumps(result, sort_keys=True))
+        success = True
+    finally:
+        today = date.today().isoformat()
+        stale = latest and (date.today() - date.fromisoformat(latest)).days > 10
+        update(args.folder / 'feed-health.json', {source:(latest, '成功' if success and not stale else '失败')}, today)
