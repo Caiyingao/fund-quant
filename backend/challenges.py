@@ -1,9 +1,15 @@
 """Research only. Rows are aligned closes, columns are the five approved funds."""
-import requests
+import csv
+import io
 import itertools
 import json
+import math
+import re
 import sys
 import numpy as np
+import requests
+
+CFFEX_HEADERS = {'User-Agent': 'Mozilla/5.0'}
 
 GRID = np.array([w for w in itertools.product(range(5), repeat=5) if sum(w) == 10]) / 10
 
@@ -88,6 +94,36 @@ def forecast(nav, h, downside=False):
                 median=(np.median(ret, axis=0)*100).round(2).tolist() if ok else None)
 
 
+def cffex_dominant_close(day, product='IF', timeout=6):
+    """Fetch CFFEX post-close daily CSV and return (close, contract) of the dominant contract by open interest."""
+    ymd = day.replace('-', '')
+    if not re.fullmatch(r'\d{8}', ymd):
+        return None
+    url = f'http://www.cffex.com.cn/sj/hqsj/rtj/{ymd[:6]}/{ymd[6:]}/{ymd}_1.csv'
+    response = requests.get(url, headers=CFFEX_HEADERS, timeout=timeout)
+    response.raise_for_status()
+    text = response.content.decode('gb18030', errors='ignore').lstrip('\ufeff')
+    if '合约代码' not in text[:200]:
+        return None
+    best = None  # (open_interest, volume, close, contract)
+    for raw_row in csv.DictReader(io.StringIO(text)):
+        row = {k.strip(): v for k, v in raw_row.items() if k}
+        code = (row.get('合约代码') or '').strip()
+        if not re.fullmatch(rf'{product}\d{{4}}', code):
+            continue
+        try:
+            close = float((row.get('今收盘') or '').strip())
+            oi = float((row.get('持仓量') or '0').strip() or 0)
+            vol = float((row.get('成交量') or '0').strip() or 0)
+        except ValueError:
+            continue
+        if (math.isfinite(close) and close > 0 and math.isfinite(oi) and oi >= 0
+                and math.isfinite(vol) and vol >= 0
+                and (best is None or (oi, vol) > (best[0], best[1]))):
+            best = (oi, vol, close, code)
+    return (best[2], best[3]) if best else None
+
+
 def external(day, spot):
     margin, basis = None, None
     try:
@@ -95,18 +131,16 @@ def external(day, spot):
                                 params=dict(reportName='RPTA_WEB_RZRQ_LSSH', columns='ALL',
                                             pageSize=40, sortColumns='DIM_DATE', sortTypes=-1), timeout=4)
         data = response.json()['result']['data']
-        balances = {r['SCDM']:float(r['RZYE']) for r in data if r['DIM_DATE'][:10]==day}
-        if all(0 < balances.get(k,0) < 1e14 for k in ('001','007')):
-            margin = round((balances['001']+balances['007'])/1e8, 1)
+        balances = {r['SCDM']: float(r['RZYE']) for r in data if r['DIM_DATE'][:10] == day}
+        if all(0 < balances.get(k, 0) < 1e14 for k in ('001', '007')):
+            margin = round((balances['001'] + balances['007']) / 1e8, 1)
     except (requests.RequestException, KeyError, TypeError, ValueError):
         pass
     if spot and spot > 0:
         try:
-            rows = requests.get('https://stock2.finance.sina.com.cn/futures/api/json.php/'
-                                'CffexFuturesService.getCffexFuturesDailyKLine?symbol=IF0', timeout=4).json()
-            for row in rows[-15:]:
-                if row[0] == day and .8 < float(row[4])/spot < 1.2:
-                    basis = round(100*(float(row[4])/spot-1), 2)
+            dominant = cffex_dominant_close(day, 'IF', timeout=6)
+            if dominant and 0.8 < dominant[0] / spot < 1.2:
+                basis = round(100 * (dominant[0] / spot - 1), 2)
         except (requests.RequestException, KeyError, IndexError, TypeError, ValueError):
             pass
     return margin, basis
