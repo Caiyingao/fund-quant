@@ -41,6 +41,7 @@ const props = defineProps<{
   row: DecisionRow
   market: Market
   expired: boolean
+  inSheet?: boolean
 }>()
 
 defineEmits<{ edit: [] }>()
@@ -130,13 +131,13 @@ const chartMetrics = computed(() => {
     {
       label: '企稳指标（能否加仓）',
       value: r.nav > r.fast ? `已站上 · 连站 ${r.ma20Streak}/3 天` : `未达标 · 还差 +${Math.max(0.1, standPct).toFixed(1)}%`,
-      note: r.nav > r.fast ? '满足连站 3 天且均线走平才给加仓' : '没站上 20 日线前严禁补仓',
+      note: r.nav > r.fast ? '连站 3 天后还需核对均线、偏离和预算' : '净值需先站上 20 日线',
       tone: r.verdict === 'buy' ? 'good' : 'muted',
     },
     {
       label: '中期趋势（20/60 强弱）',
       value: r.fast > r.slow ? `多头偏强 (${pct(trendGap, 1)})` : `空头偏弱 (${pct(trendGap, 1)})`,
-      note: r.fast > r.slow ? '趋势向上，适合拿住或确认后加仓' : '趋势未反转，不追高、不盲目抄底',
+      note: r.fast > r.slow ? '20 日均线在 60 日均线上方' : '20 日均线尚未超过 60 日均线',
       tone: r.fast > r.slow ? 'good' : 'warn',
     },
     {
@@ -149,7 +150,7 @@ const chartMetrics = computed(() => {
             ? `高位区 (${pct(longDev, 1)})`
             : `中位区 (${pct(longDev, 1)})`,
       note: longDev !== null && longDev <= -15
-        ? '处于深跌低位，守住不割肉底线'
+        ? '低于长期均线，单凭位置不能确认反转'
         : longDev !== null && longDev >= 15
           ? '位置偏高，盈利后严守止盈线'
           : '位置中性，按企稳与趋势信号执行',
@@ -157,8 +158,8 @@ const chartMetrics = computed(() => {
     },
     {
       label: '波动温度（仓位节奏）',
-      value: vol?.annVol60 ? `${vol.regime} (${vol.annVol60}%)` : '正常波动',
-      note: vol?.regime === '高波动' ? '波动剧烈，触发加仓时金额自动减半' : '波动可控，按正常比例执行即可',
+      value: vol?.annVol60 ? `${vol.regime} (${vol.annVol60}%)` : '暂无波动数据',
+      note: !vol?.annVol60 ? '等待可用的波动率数据' : vol.regime === '高波动' ? '触发加仓时，模型将基础金额减半' : '按常规比例测算基础金额',
       tone: vol?.regime === '高波动' ? 'warn' : 'muted',
     },
   ]
@@ -184,16 +185,16 @@ const chartKeys = computed(() => {
 </script>
 
 <template>
-  <article>
+  <article class="detail-stack">
     <section class="panel detail">
       <div class="heading">
-        <small>{{ fund.code }} · {{ fund.latest }} 确认净值</small>
-        <a class="return" href="#home"><ArrowUp :size="14" />返回列表</a>
+        <small>{{ fund.code }} · {{ fund.latest }} 确认净值 {{ price(row.nav) }}</small>
+        <a v-if="!inSheet" class="return" href="#home"><ArrowUp :size="14" />返回顶部</a>
       </div>
       <div class="title-bar">
         <h2>
           <a :href="'https://fund.eastmoney.com/' + fund.code + '.html'" target="_blank" rel="noopener">
-            {{ fund.name }} <ArrowUpRight :size="17" />
+            {{ fund.name }} <ArrowUpRight :size="16" />
           </a>
         </h2>
         <span v-if="fund.volatility?.annVol60" class="vol-pill" :class="{ high: fund.volatility.regime === '高波动' }">
@@ -219,15 +220,24 @@ const chartKeys = computed(() => {
           <span v-if="!row.guide" class="sub-state">{{ row.action }}</span>
           <span class="live-move" :class="row.changePct > 0 ? 'up' : row.changePct < 0 ? 'down' : ''">
             {{ row.changeLabel }} {{ pct(row.changePct) }}
-            <small v-if="snapshot?.live && snapshot.band">（±{{ snapshot.band.toFixed(2) }}%）</small>
+            <small v-if="snapshot?.live && snapshot.band && !snapshot.valuation">（±{{ snapshot.band.toFixed(2) }}%）</small>
           </span>
+        </div>
+
+        <!-- Visual 3-Day MA20 Stabilization Progress Dots -->
+        <div v-if="trend.loss" class="streak-bar" aria-label="20日线企稳进度">
+          <span class="sb-label">MA20 企稳进度</span>
+          <div class="sb-dots">
+            <i v-for="step in 3" :key="step" :class="{ filled: row.ma20Streak >= step }" />
+          </div>
+          <b class="sb-text">{{ Math.min(3, row.ma20Streak) }}/3 日 · {{ trend.status }}</b>
         </div>
 
         <p v-if="row.dayView?.source === '收盘估算'" class="decision-detail">
           今日预计盈亏 {{ signedMoney(row.dayView.profit) }}，预计市值 {{ money(row.dayView.amount) }}。按已确认份额和收盘行情估算，仅供参考。
         </p>
         <p v-if="snapshot?.valuation || snapshot?.closeEstimate?.adaptive || snapshot?.noonEstimate?.adaptive" class="decision-detail">
-          涨跌和盈亏按动态重仓权重估算。买卖建议沿用原模型<span v-if="row.estMove != null">（信号参考涨跌 {{ pct(row.estMove) }}）</span>。
+          涨跌和盈亏按动态重仓权重估算。买卖建议沿用原模型<span v-if="row.estMove != null">（信号参考涨跌 {{ pct(row.estMove) }}<template v-if="snapshot?.live && snapshot.band"> ±{{ snapshot.band.toFixed(2) }}%</template>）</span>。
         </p>
         <p class="decision-reason">{{ row.guide?.hint ?? row.plainHint }}</p>
         <p v-if="row.guide?.previous" class="decision-detail">{{ row.guide.previous }}（仅供复盘）</p>
@@ -237,7 +247,7 @@ const chartKeys = computed(() => {
         </p>
 
         <p v-if="ma500 && match?.correlations" class="decision-detail">
-          {{ ma500.day.slice(5) }} 定投研究 · {{ match.tracked ? '跟踪标的' : '动态匹配' }}「{{ ma500.levels[match.symbol].name }}」 相对 MA500 {{ pct(ma500.levels[match.symbol].gap) }}，模拟 {{ match.multiple }} 倍。未计入操作建议。
+          {{ ma500.day.slice(5) }} 定投研究 · {{ match.tracked ? '跟踪标的' : '动态匹配' }}「{{ ma500.levels[match.symbol].name }}」相对 MA500 {{ pct(ma500.levels[match.symbol].gap) }}，模拟 {{ match.multiple }} 倍。未计入操作建议。
         </p>
         <details v-if="evidence" class="proof">
           <summary>判断置信度 · {{ evidence.level }} · 相似走势 {{ evidence.count }} 段</summary>
@@ -265,15 +275,12 @@ const chartKeys = computed(() => {
         </p>
       </section>
 
-      <RiskPanel v-if="snapshot?.risk && snapshot.risk.day === fund.latest"
-        :key="fund.code" :risk="snapshot.risk" :live="snapshot.live" />
-
       <!-- Real Holding Strip -->
       <section class="holding-box">
         <div class="holding-head">
-          <span>{{ row.holdingLabel }}</span>
-          <button class="inline-edit" @click="$emit('edit')">
-            <SlidersHorizontal :size="13" />记定投 / 改持仓
+          <span>{{ !row.holding.shares ? row.holdingLabel : row.isLossMode ? '持仓亏损' : row.state === 'ARMED' ? '利润保护中' : '回本观察期' }}</span>
+          <button type="button" class="inline-edit" @click="$emit('edit')">
+            <SlidersHorizontal :size="13" />编辑持仓
           </button>
         </div>
         <div v-if="row.holding.shares > 0" class="holding-grid">
@@ -286,14 +293,14 @@ const chartKeys = computed(() => {
             <b>{{ money(row.holding.cost) }}</b>
           </div>
           <div>
-            <span>累计盈亏</span>
+            <span>持仓盈亏</span>
             <b :class="row.holding.profit >= 0 ? 'up' : 'down'">
               {{ signedMoney(row.holding.profit) }}
               <small v-if="row.holding.returnPct !== null">{{ pct(row.holding.returnPct, 2) }}</small>
             </b>
           </div>
           <div>
-            <span>{{ row.isLossMode ? '距回本还需涨' : row.state === 'ARMED' ? '峰值利润保护' : '距 +10% 武装线' }}</span>
+            <span>{{ row.isLossMode ? '距回本还需涨' : row.state === 'ARMED' ? '峰值利润保护' : '距收益 +10%' }}</span>
             <b v-if="row.isLossMode" class="be-num">+{{ row.holding.breakevenPct.toFixed(1) }}%</b>
             <b v-else-if="row.state === 'ARMED'" class="up">{{ money(row.holding.peakProfit) }}</b>
             <b v-else class="be-num">待达 +10%</b>
@@ -307,7 +314,7 @@ const chartKeys = computed(() => {
         <div class="sim-head">
           <span><Calculator :size="15" />补仓降本测算</span>
           <div class="sim-presets">
-            <button v-for="amt in ['500', '1000', '2000', '5000']" :key="amt" :class="{ active: simAddAmount === amt }" @click="simAddAmount = amt">
+            <button v-for="amt in ['500', '1000', '2000', '5000']" :key="amt" type="button" :class="{ active: simAddAmount === amt }" @click="simAddAmount = amt">
               ¥{{ amt }}
             </button>
             <input v-model="simAddAmount" type="number" step="100" min="0" inputmode="decimal" aria-label="计划补仓金额" />
@@ -320,6 +327,13 @@ const chartKeys = computed(() => {
           <b class="down">+{{ simAddResult.newBreakeven.toFixed(1) }}%</b>（少涨 <b>{{ simAddResult.savedGain.toFixed(1) }}</b> 个百分点）。
         </p>
       </section>
+
+      <RiskPanel
+        v-if="snapshot?.risk && snapshot.risk.day === fund.latest"
+        :key="fund.code"
+        :risk="snapshot.risk"
+        :live="snapshot.live"
+      />
 
       <div class="answers" aria-label="持仓常见问题">
         <details>
@@ -408,15 +422,15 @@ const chartKeys = computed(() => {
       </div>
     </section>
 
-    <!-- Clean NAV & Moving Averages Chart (no legacy cut-loss backtest) -->
+    <!-- Clean NAV & Moving Averages Chart -->
     <section ref="chartBox" class="panel detail chart">
       <div class="toolbar">
         <h3>净值与均线走势</h3>
         <div class="ranges">
-          <button class="toggle-long" :class="{ active: showLongMA }" @click="showLongMA = !showLongMA">
+          <button type="button" class="toggle-long" :class="{ active: showLongMA }" @click="showLongMA = !showLongMA">
             MA100/250
           </button>
-          <button v-for="n in [30, 60, 120, 0]" :key="n" :class="{ active: period === n }" @click="period = n">
+          <button v-for="n in [30, 60, 120, 0]" :key="n" type="button" :class="{ active: period === n }" @click="period = n">
             {{ n ? n + '日' : '全部' }}
           </button>
         </div>
@@ -445,40 +459,123 @@ const chartKeys = computed(() => {
 </template>
 
 <style scoped>
-.proof { font-size: 12px; margin-top: 9px; line-height: 1.6; }
-.proof summary { font-weight: 650; color: var(--teal); }
-.proof p { margin-top: 5px; color: var(--soft); }
+.detail-stack {
+  display: grid;
+  gap: 12px;
+}
+
+.chart {
+  margin-top: 0;
+}
+
+.streak-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 10px;
+  padding: 8px 11px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(15, 31, 28, 0.07);
+  font-size: 12px;
+}
+
+.sb-label {
+  color: var(--soft);
+  font-weight: 560;
+}
+
+.sb-dots {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.sb-dots i {
+  width: 18px;
+  height: 6px;
+  border-radius: 999px;
+  background: #dce5e9;
+}
+
+.sb-dots i.filled {
+  background: var(--brand);
+}
+
+.sb-text {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+}
+
+.proof {
+  font-size: 12px;
+  margin-top: 10px;
+  line-height: 1.6;
+}
+.proof summary {
+  font-weight: 650;
+  color: var(--brand);
+}
+.proof p {
+  margin-top: 5px;
+  color: var(--soft);
+}
+
 .answers {
-  margin-top: 16px;
+  margin-top: 14px;
   font-size: 13px;
   line-height: 1.65;
 }
-.answers > details { border-top: 1px solid var(--line); }
+.answers > details {
+  border-top: 1px solid var(--line);
+}
 .answers summary {
   min-height: 50px;
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 14px;
-  font-weight: 600;
+  font-size: 13.5px;
+  font-weight: 640;
   color: var(--ink);
   list-style: none;
 }
-.answers summary::-webkit-details-marker { display: none; }
+.answers summary::-webkit-details-marker {
+  display: none;
+}
 .answers summary b {
   margin-left: auto;
-  color: var(--teal);
+  color: var(--brand);
   text-align: right;
   font-size: 12px;
-  font-weight: 550;
+  font-weight: 600;
 }
-.answers svg { flex: none; color: var(--soft); }
-.answers details[open] > summary svg { transform: rotate(180deg); }
-.answer { padding: 0 0 13px; color: #485f56; }
-.answer p + p, .more { margin-top: 8px; }
-.answer strong { color: var(--ink); }
-.lead { padding: 10px 12px; border-radius: 9px; background: #eff6f2; }
-.answer dl { margin: 10px 0; }
+.answers svg {
+  flex: none;
+  color: var(--soft);
+  transition: transform 0.18s ease;
+}
+.answers details[open] > summary svg {
+  transform: rotate(180deg);
+}
+.answer {
+  padding: 0 0 14px;
+  color: var(--ink-secondary);
+}
+.answer p + p, .more {
+  margin-top: 8px;
+}
+.answer strong {
+  color: var(--ink);
+}
+.lead {
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: var(--surface-tinted);
+}
+.answer dl {
+  margin: 10px 0;
+}
 .answer dl div {
   display: flex;
   justify-content: space-between;
@@ -487,16 +584,30 @@ const chartKeys = computed(() => {
   padding: 7px 0;
   border-bottom: 1px dashed var(--line);
 }
-.answer dd { margin: 0; color: var(--ink); text-align: right; font-weight: 600; }
-.answer dt, .answer dd { min-width: 0; overflow-wrap: anywhere; }
+.answer dd {
+  margin: 0;
+  color: var(--ink);
+  text-align: right;
+  font-weight: 640;
+}
+.answer dt, .answer dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .answer .more summary {
   min-height: 40px;
-  color: var(--teal);
+  color: var(--brand);
   font-size: 13px;
-  font-weight: 550;
+  font-weight: 600;
 }
+
 @media (max-width: 360px) {
-  .answers summary { font-size: 13px; gap: 4px; }
-  .answer dl { font-size: 12px; }
+  .answers summary {
+    font-size: 12.5px;
+    gap: 4px;
+  }
+  .answer dl {
+    font-size: 12px;
+  }
 }
 </style>
