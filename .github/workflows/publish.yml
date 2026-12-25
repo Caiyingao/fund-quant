@@ -103,15 +103,18 @@ jobs:
       - name: Record first closing-session decisions and evaluate matured signals
         run: node backend/audit.mjs --publish
       - name: Check rate limits and stale estimate isolation offline
-        run: node backend/verify-refresh.mjs
+        run: |
+          node backend/verify-refresh.mjs
+          node backend/verify-minute.mjs
       - name: Bind the research summary to the built UI
         run: |
           study=frontend/src/research.json
-          jq --slurpfile s "$study" -c '
+          jq --slurpfile s "$study" --slurpfile m frontend/src/minute-study.json -c '
             .researchSummary = ($s[0] | {
               start: .dca.start, end: .dca.end, attribution: .dca.attribution.strategy,
               commonSpend: .dca.commonSpend, equalSpend: .dca.equalSpend,
-              loss: .lossStudy.full, deposits: .deposits.full
+              loss: .lossStudy.full, deposits: .deposits.full,
+              minute: ($m[0] | {full, late, rolling})
             })' frontend/public/report.json > "$RUNNER_TEMP/review-report.json"
           cp "$RUNNER_TEMP/review-report.json" frontend/public/report.json
       - name: Validate published holdings and prevent credential leaks

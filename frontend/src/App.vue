@@ -11,6 +11,13 @@ import FundDetail from './FundDetail.vue'
 import HoldingsPage from './HoldingsPage.vue'
 import { observe } from './portfolioRisk'
 
+const updateNeeded = ref(false)
+function chunkFailed() {
+  updateNeeded.value = true
+}
+function reloadPage() {
+  window.location.reload()
+}
 const ResearchPage = defineAsyncComponent(() => import('./ResearchPage.vue'))
 
 const { data, now, current, select, expired, loading, error, refresh } = useReport()
@@ -96,14 +103,12 @@ function endPull() {
 async function refreshReport() {
   if (loading.value || reading.value || saving.value) return
   clearTimeout(hideMessage)
-  const previous = data.value?.pulse?.generated ?? data.value?.generated
   refreshMessage.value = '正在刷新…'
   const previousVersion = version.value
-  await Promise.all([refresh(), sync(true)])
-  const latest = data.value?.pulse?.generated ?? data.value?.generated
+  const [message] = await Promise.all([refresh(true), sync(true)])
   refreshMessage.value = error.value ? '报告刷新失败' : readError.value ? '已读取报告，持仓未核实'
-    : previousVersion !== version.value ? '持仓已更新' : latest === previous ? '已是最新' : '报告已更新'
-  hideMessage = window.setTimeout(() => { refreshMessage.value = '' }, 1600)
+    : previousVersion !== version.value ? '持仓已更新' : message || '报告已更新'
+  hideMessage = window.setTimeout(() => { refreshMessage.value = '' }, 2600)
 }
 
 // The published book is a read-only fallback. Only a verified Contents response enables trading hints.
@@ -114,6 +119,7 @@ function checkBook() {
 }
 watch([page, publishedAt, () => overview.value.hasActive], checkBook)
 onMounted(() => {
+  window.addEventListener('vite:preloadError', chunkFailed)
   checkTimer = window.setInterval(checkBook, 15_000)
   document.addEventListener('visibilitychange', checkBook)
   window.addEventListener('hashchange', onHashChange)
@@ -123,6 +129,7 @@ onMounted(() => {
 })
 onUnmounted(() => {
   cancelPull()
+  window.removeEventListener('vite:preloadError', chunkFailed)
   window.clearInterval(checkTimer)
   document.removeEventListener('visibilitychange', checkBook)
   clearTimeout(hideMessage)
@@ -168,7 +175,7 @@ function choose(code: string) {
         <button class="manual" title="规则说明" aria-label="规则说明" @click="guide?.showModal()">
           <BookOpen :size="16" /><span class="manual-text">规则说明</span>
         </button>
-        <button class="icon" title="刷新" aria-label="刷新报告" :disabled="loading || reading || saving" @click="refreshReport">
+        <button class="icon" title="刷新并重新估算" aria-label="刷新并重新估算" :disabled="loading || reading || saving" @click="refreshReport">
           <RefreshCw :size="16" :class="{ spin: loading || reading }" />
         </button>
       </div>
@@ -190,6 +197,9 @@ function choose(code: string) {
   </div>
 
   <main class="wrap">
+    <p v-if="updateNeeded && page !== 'holdings'" role="alert" class="sync-note warning">
+      页面资源加载失败，可能已有新版本。<button @click="reloadPage">重新加载页面</button>
+    </p>
     <p v-if="error" role="alert" class="alert">刷新失败，暂停盘中信号。当前数据仅供复盘，请重新刷新。</p>
 
     <p v-if="readError" role="alert" class="sync-note warning">{{ readError }}</p>
@@ -230,7 +240,7 @@ function choose(code: string) {
         <button class="study-link" @click="setPage('research')">
           <b>组合研究</b>
           <span v-if="observation">{{ observation.day.slice(5) }} · {{ observation.regime }}</span>
-          <span>MA500 · 回测 ›</span>
+          <span>分时 · 回测 ›</span>
         </button>
         <FundList :rows="rows" :code="chosen.fund.code" @select="choose" />
       </aside>

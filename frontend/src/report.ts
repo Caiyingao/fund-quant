@@ -1,3 +1,4 @@
+import { refreshPrices, type QuoteModel } from './instant'
 import { FUND_CODES, parsePortfolio, type HoldingsFile } from './portfolio'
 import { computed, onMounted, onUnmounted, shallowRef } from 'vue'
 
@@ -146,7 +147,9 @@ export interface RiskLayers {
 }
 
 export interface Snapshot {
+  quoteModel?: QuoteModel
   lastAdvice?: { at: string; verdict: 'hold' | 'buy' | 'sell' }
+  noonEstimate?: { day: string; move: number }
   closeEstimate?: { day: string; move: number }
   lastEstimate?: { asOf: string; move: number; latest: string }
   sectorClose?: { symbol: string; move: number; at: string }
@@ -180,6 +183,7 @@ export interface Snapshot {
 }
 
 export interface Pulse {
+  source?: 'browser'
   day: string
   generated: string
   base: string
@@ -290,7 +294,8 @@ export function useReport() {
     return error.value || cnTime(now.value) >= f.forDay + 'T15:00'
   }
 
-  async function refresh() {
+  let published: Report | undefined
+  async function refresh(manual = false) {
     if (loading.value) return
     lastPoll = Date.now()
     loading.value = true
@@ -301,9 +306,19 @@ export function useReport() {
       })
       if (!res.ok) throw new Error(String(res.status))
       const content: Report = await res.json()
-      validateReport(content, data.value)
-      data.value = content
+      validateReport(content, published)
+      const initial = !published
+      published = content
+      const local = data.value?.pulse
+      const view = local?.source === 'browser' && local.base === content.generated &&
+        local.generated >= content.pulse!.generated ? { ...content, pulse: local } : content
+      data.value = view
       error.value = false
+      if (manual || initial) {
+        const result = await refreshPrices(view)
+        if (result.pulse) data.value = { ...view, pulse: result.pulse }
+        return result.message
+      }
     } catch {
       error.value = true
     } finally {

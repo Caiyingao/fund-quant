@@ -54,6 +54,7 @@ const summary = computed(() => {
     : `今天：${core}${suffix}`
   const nextLook = onlyReference
     ? st === '读取失败' ? '刷新失败，以下按上次正式净值参考'
+    : st === '午休' ? '午休期间仅供参考，13:00 后刷新再看'
     : closed ? '今日涨跌按收盘行情估算，持仓建议仍按正式净值'
     : st === '已收盘' && date !== props.market.day ? '参考最近净值，正式净值公布后再更新'
     : st === '已收盘' || st === '休市' ? '按正式净值复盘，下个交易日再核对行情'
@@ -86,6 +87,7 @@ const timing = computed(() => {
     return `${live.length} 只估算有效 · 最早 ${end.slice(11, 19)} 到期`
   }
   if (props.rows.every(r => r.fund.latest === props.market.day)) return '已切换到正式净值'
+  if (props.rows.some(r => r.dayView?.source === '午间估算')) return '上午收盘行情估算，下午开盘后可重新刷新'
   if (summary.value.closed) return '收盘估算仅供参考，待正式净值确认'
   if (props.rows.some(r => r.snapshot?.reference)) return '上次估算仅供查看，不能用于操作'
   if (current) return '点开单只查看原因与临界线'
@@ -161,7 +163,8 @@ const timing = computed(() => {
     <span>{{ timing }}</span>
   </div>
   <details v-if="pulse" class="freshness">
-    <summary>数据核对 · {{ pulse.generated.slice(5,10) }} {{ pulse.generated.slice(11,19) }} 生成</summary>
+    <summary>{{ pulse.source === 'browser' ? '本机重算' : '定时报告' }} · {{ pulse.generated.slice(5,10) }} {{ pulse.generated.slice(11,19) }} 生成</summary>
+    <p v-if="pulse.source === 'browser'">浏览器取行情，使用已发布的模型估算。下拉或点右上角刷新可重新计算，休市期间仅供参考。</p>
     <p>{{ market.bookStatus || '已核对最新持仓' }} · 当前可用于判断 {{ rows.filter(r => r.isLiveDecision && r.verdict !== 'pending').length }}/5 只</p>
     <p v-if="pulse.attempts === 2">尾盘已补采一次，使用单一批次行情。</p>
     <p v-if="cachedNavs?.length">以下使用已核实的同日净值缓存，行情仍单独校验。</p>

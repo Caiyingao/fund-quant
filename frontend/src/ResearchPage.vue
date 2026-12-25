@@ -3,6 +3,7 @@ import { computed, useTemplateRef } from 'vue'
 import { shortNames } from './conditions'
 import type { observe } from './portfolioRisk'
 import { money, pct, type Fund, type Ma500, type SignalReview } from './report'
+import MinuteStudy from './MinuteStudy.vue'
 import DepositStudy from './DepositStudy.vue'
 import LossStudy from './LossStudy.vue'
 import Ma500Panel from './Ma500Panel.vue'
@@ -27,6 +28,7 @@ const number = (n: number | null, percent = false) => n === null ? '—' :
     </div>
     <div class="columns">
       <div class="left">
+      <MinuteStudy />
       <section v-if="observation && metrics" class="panel context">
         <div class="hero">
           <span>{{ observation.day }} 收盘 · 市场环境</span>

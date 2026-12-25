@@ -445,7 +445,7 @@ export interface DecisionRow {
   isLiveDecision: boolean
   estMove: number | null
   estDayProfit: number | null
-  dayView?: { source: '盘中估算' | '收盘估算' | '正式净值'; profit: number; amount: number }
+  dayView?: { source: '盘中估算' | '午间估算' | '收盘估算' | '正式净值'; profit: number; amount: number }
   changeLabel: string
   changePct: number
   guide?: { label: string; hint: string; previous?: string }
@@ -675,7 +675,10 @@ export function decisionInputs(funds: Fund[], marketState: Market, portfolio: Ho
       fund.forDay === marketState.day && snapshot?.latest === fund.latest &&
       Number.isFinite(close.move) && Math.abs(close.move) <= 20 ? close : undefined
     const formal = fund.latest === marketState.day && fund.series.at(-1)?.[0] === fund.latest
-    const estimatedMove = closing?.move ?? (snapshot?.live ? reference?.move : undefined)
+    const noon = marketState.status === '午休' && snapshot?.noonEstimate?.day === marketState.day &&
+      fund.forDay === marketState.day && snapshot.latest === fund.latest && Number.isFinite(snapshot.noonEstimate.move) &&
+      Math.abs(snapshot.noonEstimate.move) <= 20 ? snapshot.noonEstimate : undefined
+    const estimatedMove = closing?.move ?? noon?.move ?? (snapshot?.live ? reference?.move : undefined)
     let dayView: DecisionRow['dayView']
     if (holding.shares > 0 && formal && fund.series.length >= 2) {
       const previous = fund.series.at(-2)![1]
@@ -683,7 +686,7 @@ export function decisionInputs(funds: Fund[], marketState: Market, portfolio: Ho
         profit: Math.round(holding.shares * (nav - previous) * 100) / 100 }
     } else if (holding.shares > 0 && estimatedMove !== undefined) {
       const profit = Math.round(holding.amount * estimatedMove) / 100
-      dayView = { source: closing ? '收盘估算' : '盘中估算', profit,
+      dayView = { source: closing ? '收盘估算' : noon ? '午间估算' : '盘中估算', profit,
         amount: Math.round((holding.amount + profit) * 100) / 100 }
     }
     const isLossMode = state === 'LOSS'
@@ -732,9 +735,9 @@ export function decisionInputs(funds: Fund[], marketState: Market, portfolio: Ho
       estMove,
       estDayProfit,
       dayView,
-      changeLabel: closing ? '今日收盘估算' : reference ? (snapshot?.live ? '估算 ' : '上次估算 ') + reference.asOf.slice(11, 16)
+      changeLabel: closing ? '今日收盘估算' : noon ? '午间估算' : reference ? (snapshot?.live ? '估算 ' : '上次估算 ') + reference.asOf.slice(11, 16)
         : (fund.latest === marketState.day ? '今日净值' : fund.latest.slice(5).replace('-', '/') + ' 净值'),
-      changePct: closing?.move ?? reference?.move ?? fund.change,
+      changePct: closing?.move ?? noon?.move ?? reference?.move ?? fund.change,
       confirmedAdvice,
       triggerSummary,
       ma20Hint,
