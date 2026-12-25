@@ -3,7 +3,8 @@ import { computed, shallowRef } from 'vue'
 import studyData from './research.json'
 import { compareAllocators, type AllocatorMethod } from './allocator'
 import { runExtremeStressTest } from './stress'
-import type { DecisionRow, Market } from './conditions'
+import BudgetAmount from './BudgetAmount.vue'
+import { parseBudget, type DecisionRow, type Market } from './conditions'
 import type { HoldingsFile } from './portfolio'
 import { money, pct, signedMoney, type Ma500 } from './report'
 
@@ -14,12 +15,12 @@ const props = defineProps<{
   ma500?: Ma500 | null
 }>()
 
-const trialBudget = shallowRef(2000)
+const budgetInput = shallowRef('2000')
+const trialBudget = computed(() => parseBudget(budgetInput.value))
 const selectedMethod = shallowRef<AllocatorMethod>('current_rank')
-const budgetPresets = [1000, 2000, 5000] as const
 
 const livePlans = computed(() =>
-  props.portfolio && props.rows.length === 5
+  props.portfolio && props.rows.length === 5 && trialBudget.value !== null
     ? compareAllocators(props.rows, props.portfolio, props.market, trialBudget.value)
     : [],
 )
@@ -35,7 +36,7 @@ const activeAdditions = computed(() =>
 )
 
 const liveStress = computed(() => {
-  if (!props.rows.length) return null
+  if (!props.rows.length || trialBudget.value === null) return null
   const cashBase = Math.max(props.portfolio?.cashPool ?? 0, trialBudget.value)
   return runExtremeStressTest(props.rows, cashBase, activeAdditions.value, props.ma500)
 })
@@ -54,55 +55,45 @@ const oppCost = computed(() => studyData.opportunityCost)
       <span class="cap-tag">仅试算研究</span>
     </div>
 
-    <div v-if="livePlans.length" class="sub-box">
-      <div class="budget-bar">
-        <span class="b-label">试算预算</span>
-        <div class="b-btns">
-          <button
-            v-for="b in budgetPresets"
-            :key="b"
-            class="b-btn"
-            :class="{ active: trialBudget === b }"
-            @click="trialBudget = b"
-          >
-            ¥{{ b }}
-          </button>
+    <div v-if="portfolio && rows.length === 5" class="sub-box">
+      <label for="research-budget" class="b-label">试算预算（元）</label>
+      <BudgetAmount id="research-budget" v-model="budgetInput" label="试算预算（元）" />
+
+      <div v-if="livePlans.length" class="plan-results">
+        <div class="grid-table four-col">
+          <span class="th">分配方法</span>
+          <span class="th">拟投入</span>
+          <span class="th">留现金</span>
+          <span class="th">加后波动</span>
         </div>
-      </div>
+        <button
+          v-for="p in livePlans"
+          :key="p.method"
+          class="grid-table four-col pick-row"
+          :class="{ picked: selectedMethod === p.method }"
+          @click="selectedMethod = p.method"
+        >
+          <span class="cell-left">
+            <b>{{ p.label.replace(/（.*）/, '') }}</b>
+            <small v-if="p.isApprovedDefault" class="def-chip">正式</small>
+          </span>
+          <span>{{ money(p.totalAllocated) }}</span>
+          <span>{{ money(p.remainingCash) }}</span>
+          <span>{{ p.afterRisk ? p.afterRisk.annVolPct.toFixed(1) + '%' : '—' }}</span>
+        </button>
 
-      <div class="grid-table four-col">
-        <span class="th">分配方法</span>
-        <span class="th">拟投入</span>
-        <span class="th">留现金</span>
-        <span class="th">加后波动</span>
-      </div>
-      <button
-        v-for="p in livePlans"
-        :key="p.method"
-        class="grid-table four-col pick-row"
-        :class="{ picked: selectedMethod === p.method }"
-        @click="selectedMethod = p.method"
-      >
-        <span class="cell-left">
-          <b>{{ p.label.replace(/（.*）/, '') }}</b>
-          <small v-if="p.isApprovedDefault" class="def-chip">正式</small>
-        </span>
-        <span>{{ money(p.totalAllocated) }}</span>
-        <span>{{ money(p.remainingCash) }}</span>
-        <span>{{ p.afterRisk ? p.afterRisk.annVolPct.toFixed(1) + '%' : '—' }}</span>
-      </button>
-
-      <div v-if="activePlan" class="alloc-detail">
-        <p class="tiny-note">
-          {{ activePlan.preview ? '按最新正式净值预案试算' : '按当前有效盘中行情试算' }} · 风控上限 {{ money(activePlan.ceiling) }}
-          <template v-if="activePlan.beforeRisk && activePlan.afterRisk">
-            · 组合年化波动 {{ activePlan.beforeRisk.annVolPct.toFixed(1) }}% → {{ activePlan.afterRisk.annVolPct.toFixed(1) }}%
-            （最大风险贡献占比 {{ activePlan.afterRisk.maxRiskContribPct.toFixed(1) }}%）
-          </template>
-        </p>
-        <div v-for="item in activePlan.items" :key="item.code" class="fund-line">
-          <span><b>{{ item.name }}</b><small class="item-note">{{ item.reason }}</small></span>
-          <b class="amt">{{ item.amount > 0 ? money(item.amount) : '不加' }}</b>
+        <div v-if="activePlan" class="alloc-detail">
+          <p class="tiny-note">
+            {{ activePlan.preview ? '按最新正式净值预案试算' : '按当前有效盘中行情试算' }} · 风控上限 {{ money(activePlan.ceiling) }}
+            <template v-if="activePlan.beforeRisk && activePlan.afterRisk">
+              · 组合年化波动 {{ activePlan.beforeRisk.annVolPct.toFixed(1) }}% → {{ activePlan.afterRisk.annVolPct.toFixed(1) }}%
+              （最大风险贡献占比 {{ activePlan.afterRisk.maxRiskContribPct.toFixed(1) }}%）
+            </template>
+          </p>
+          <div v-for="item in activePlan.items" :key="item.code" class="fund-line">
+            <span><b>{{ item.name }}</b><small class="item-note">{{ item.reason }}</small></span>
+            <b class="amt">{{ item.amount > 0 ? money(item.amount) : '不加' }}</b>
+          </div>
         </div>
       </div>
     </div>
@@ -180,15 +171,14 @@ const oppCost = computed(() => studyData.opportunityCost)
 
 <style scoped>
 .cap-panel { padding: 15px; font-size: 13px; }
-.cap-head, .budget-bar, .fund-line { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cap-head, .fund-line { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
 .cap-kicker { display: block; font-size: 11px; color: var(--soft); }
 .cap-title { font-size: 16px; margin-top: 2px; }
 .cap-tag { font-size: 11px; padding: 3px 8px; border-radius: 6px; background: var(--paper); color: var(--soft); }
 .sub-box { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; padding: 10px; margin-top: 10px; }
-.b-label { font-size: 12px; font-weight: 600; }
-.b-btns { display: flex; gap: 5px; }
-.b-btn { padding: 4px 9px; border-radius: 6px; background: #fff; border: 1px solid var(--line); font-size: 12px; font-weight: 600; }
-.b-btn.active { background: var(--teal); color: #fff; border-color: var(--teal); }
+.b-label { display: block; margin-bottom: 8px; font-size: 13px; font-weight: 650; }
+.plan-results { margin-top: 8px; }
+.cap-panel .plan-results .pick-row > span:not(:first-child) { overflow-wrap: anywhere; }
 .grid-table { display: grid; gap: 4px; align-items: center; padding: 6px 0; font-size: 12px; text-align: right; width: 100%; }
 .four-col { grid-template-columns: minmax(0, 1.35fr) repeat(3, minmax(0, 0.88fr)); }
 .grid-table > :first-child { text-align: left; min-width: 0; }

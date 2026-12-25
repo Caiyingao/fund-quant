@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue'
 import { ChevronRight, Calculator, Sparkles } from '@lucide/vue'
+import BudgetAmount from './BudgetAmount.vue'
 import { parseBudget, planBuys, type DecisionRow, type Market } from './conditions'
 import type { HoldingsFile } from './portfolio'
 import { money, signedMoney, type Ma500 } from './report'
@@ -18,7 +19,6 @@ const props = defineProps<{
 defineEmits<{ select: [code: string] }>()
 
 const input = shallowRef('')
-const presets = [500, 1000, 2000, 5000] as const
 const limit = computed(() => parseBudget(input.value))
 const plan = computed(() => limit.value === null ? null : planBuys(props.rows, props.portfolio, props.market, limit.value))
 const allocatorPlans = computed(() => limit.value === null ? [] : compareAllocators(props.rows, props.portfolio, props.market, limit.value))
@@ -46,39 +46,13 @@ const dates = computed(() => [...new Set(props.rows.map(r => r.fund.latest))].jo
     </div>
 
     <div class="amount-card">
-      <div class="field">
-        <span class="yen">¥</span>
-        <input
-          id="day-budget"
-          v-model="input"
-          type="text"
-          inputmode="decimal"
-          autocomplete="off"
-          placeholder="输入今日最多投入金额"
-          aria-label="今日加仓总预算（元）"
-          :aria-invalid="!!input && limit === null"
-        />
-      </div>
-      <div class="presets" role="group" aria-label="快捷预算金额">
-        <button
-          v-for="v in presets"
-          :key="v"
-          type="button"
-          class="preset"
-          :aria-pressed="limit === v"
-          @click="input = String(v)"
-        >
-          ¥{{ v }}
-        </button>
-      </div>
+      <BudgetAmount id="day-budget" v-model="input" label="今日加仓总预算（元）" />
     </div>
-
-    <p v-if="input && !plan" class="invalid" role="alert">请输入大于 0 的金额，最多保留两位小数。</p>
 
     <div v-if="!input && standalone" class="empty-guide">
       <Sparkles :size="16" class="eg-icon" />
       <div>
-        <b>点选上方快捷金额立即试算</b>
+        <b>选择档位或输入自定义金额</b>
         <p>只给符合加仓条件的基金分配金额，剩余资金保留为现金。账面现金池为 {{ money(portfolio.cashPool ?? 0) }}。</p>
       </div>
     </div>
@@ -227,74 +201,6 @@ label {
   border-radius: 15px;
   background: var(--surface-subtle);
   border: 1px solid var(--line);
-}
-
-.field {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 44px;
-  padding: 0 12px;
-  border-radius: 12px;
-  background: var(--surface);
-  border: 1px solid var(--line-strong);
-}
-
-.field:focus-within {
-  border-color: var(--brand);
-  box-shadow: 0 0 0 3px rgba(11, 110, 91, 0.12);
-}
-
-.yen {
-  font-family: var(--font-num);
-  font-size: 18px;
-  font-weight: 700;
-  color: var(--ink-secondary);
-}
-
-input {
-  width: 100%;
-  min-width: 0;
-  border: 0;
-  padding: 0;
-  background: transparent;
-  font-family: var(--font-num);
-  font-size: 18px;
-  font-weight: 700;
-  color: var(--ink);
-  outline: none;
-}
-
-input::placeholder {
-  font-family: var(--font-sans);
-  font-size: 13.5px;
-  font-weight: 450;
-  color: var(--muted);
-}
-
-.presets {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 7px;
-  margin-top: 10px;
-}
-
-.preset {
-  height: 36px;
-  border-radius: 10px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  font-family: var(--font-num);
-  font-size: 13px;
-  font-weight: 680;
-  color: var(--ink-secondary);
-}
-
-.preset[aria-pressed='true'] {
-  background: var(--brand);
-  border-color: var(--brand);
-  color: #fff;
-  box-shadow: 0 3px 10px rgba(11, 110, 91, 0.22);
 }
 
 .empty-guide {
