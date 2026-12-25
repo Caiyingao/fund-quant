@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, shallowRef, useTemplateRef } from 'vue'
 import {
   ArrowUpRight,
   ArrowUp,
@@ -14,8 +14,26 @@ import {
 } from '@lucide/vue'
 import { type Evidence, type Ma500, colors, price, pct, money, signedMoney } from './report'
 import type { DecisionRow, Market } from './conditions'
-import FundChart from './FundChart.vue'
 import RiskPanel from './RiskPanel.vue'
+
+const FundChart = defineAsyncComponent(() => import('./FundChart.vue'))
+const chartBox = useTemplateRef<HTMLElement>('chartBox')
+const loadChart = shallowRef(false)
+let observer: IntersectionObserver | undefined
+onMounted(() => {
+  if (!('IntersectionObserver' in window) || !chartBox.value) {
+    loadChart.value = true
+    return
+  }
+  observer = new IntersectionObserver(entries => {
+    if (entries.some(entry => entry.isIntersecting)) {
+      loadChart.value = true
+      observer?.disconnect()
+    }
+  }, { rootMargin: '350px' })
+  observer.observe(chartBox.value)
+})
+onUnmounted(() => observer?.disconnect())
 
 const props = defineProps<{
   ma500?: Ma500 | null
@@ -370,6 +388,7 @@ const chartKeys = computed(() => {
               <summary>估算方法与历史记录 <ChevronDown :size="14" /></summary>
               <p>历史拟合质量{{ snapshot.quality }}<template v-if="snapshot.method"> · {{ snapshot.method }}</template></p>
               <p v-if="snapshot.recentMAE != null">近 20 个交易日收盘平均误差 {{ snapshot.recentMAE.toFixed(3) }} 个百分点。</p>
+              <p v-if="snapshot.holdoutEtfMAE != null && snapshot.weighted">前 20 日比较模型，后 {{ snapshot.holdoutDays }} 日单独核对。同期只用 ETF 的平均误差为 {{ snapshot.holdoutEtfMAE.toFixed(3) }} 个百分点。季报可用时点按披露期限估计。</p>
               <p v-if="snapshot.bandMultiplier != null">误差检查范围按基础值的 {{ snapshot.bandMultiplier }} 倍计算。</p>
               <dl v-if="snapshot.history.length">
                 <div v-for="point in snapshot.history.slice().reverse()" :key="point.day">
@@ -383,7 +402,7 @@ const chartKeys = computed(() => {
     </section>
 
     <!-- Clean NAV & Moving Averages Chart (no legacy cut-loss backtest) -->
-    <section class="panel detail chart">
+    <section ref="chartBox" class="panel detail chart">
       <div class="toolbar">
         <h3>净值与均线走势</h3>
         <div class="ranges">
@@ -400,7 +419,9 @@ const chartKeys = computed(() => {
           <i :style="{ background: item.color }" />{{ item.label }}
         </span>
       </div>
-      <FundChart :fund="fund" :period="period" :show-long-m-a="showLongMA" />
+      <div style="min-height:286px">
+        <FundChart v-if="loadChart" :fund="fund" :period="period" :show-long-m-a="showLongMA" />
+      </div>
 
       <section class="chart-guide" aria-label="核心指标解读与今日用法">
         <div class="metric-cards">

@@ -3,8 +3,8 @@ import { computed, ref } from 'vue'
 import { ChevronRight, Calculator } from '@lucide/vue'
 import { parseBudget, planBuys, type DecisionRow, type Market } from './conditions'
 import type { HoldingsFile } from './portfolio'
-import { money, type Ma500 } from './report'
-import { referenceRisk } from './portfolioRisk'
+import { money, signedMoney, type Ma500 } from './report'
+import { referenceRisk, historicalStress } from './portfolioRisk'
 
 const props = defineProps<{ rows: DecisionRow[]; portfolio: HoldingsFile; market: Market; ma500?: Ma500 | null }>()
 defineEmits<{ select: [code: string] }>()
@@ -13,6 +13,7 @@ const limit = computed(() => parseBudget(input.value))
 const plan = computed(() => limit.value === null ? null : planBuys(props.rows, props.portfolio, props.market, limit.value))
 const grouped = computed(() => referenceRisk(props.ma500, props.rows,
   plan.value && !plan.value.blocked ? plan.value.items : []))
+const stress = computed(() => historicalStress(props.rows, plan.value?.items))
 const dates = computed(() => [...new Set(props.rows.map(r => r.fund.latest))].join('、'))
 </script>
 
@@ -33,14 +34,22 @@ const dates = computed(() => [...new Set(props.rows.map(r => r.fund.latest))].jo
         @click="input = String(v)">{{ v }}</button>
     </div>
     <p v-if="input && !plan" class="invalid" role="alert">请输入大于 0 的金额，最多两位小数。</p>
-    <details v-if="grouped" class="risk">
-      <summary>同向集中度 · {{ grouped.groups[0].name }} {{ grouped.groups[0].current }}%<template v-if="plan?.total"> → {{ grouped.groups[0].after }}%</template></summary>
-      <p>{{ grouped.day }} 按参考指数归组，占已确认基金市值的比例，未计现金。仅表示走势相似，不能当成行业持仓。</p>
-      <div v-for="g in grouped.groups" :key="g.name">
-        <b>{{ g.name }} · {{ g.codes.length }} 只</b>
-        <span>{{ g.current }}%<template v-if="plan?.total"> → {{ g.after }}%</template> · {{ money(g.shockLoss) }}</span>
-      </div>
-      <p>金额为{{ plan?.total ? '试算加仓后' : '当前' }}该组基金同时跌 5% 的假设损失，其他基金不变。</p>
+    <details v-if="grouped || stress" class="risk">
+      <summary>风险试算<template v-if="stress"> · 历史最差 6 天平均 {{ signedMoney(stress.current.mean) }}</template></summary>
+      <template v-if="stress">
+        <p>按当前持仓重放截至 {{ stress.end }} 的 120 个交易日。五只按同一天的涨跌一起计算，最差一天为 {{ stress.current.day }}，变动 {{ signedMoney(stress.current.worst) }}。</p>
+        <p v-if="plan?.total">按试算金额加仓后，最差 6 天平均 {{ signedMoney(stress.after.mean) }}，最差一天 {{ signedMoney(stress.after.worst) }}。未计卖出或未确认订单。</p>
+        <p>这是历史压力情景，实际损失可能更高。</p>
+      </template>
+      <template v-if="grouped">
+        <b>同向集中度</b>
+        <p>{{ grouped.day }} 按参考指数归组，占已确认基金市值的比例，未计现金。仅表示走势相似，不能当成行业持仓。</p>
+        <div v-for="g in grouped.groups" :key="g.name">
+          <b>{{ g.name }} · {{ g.codes.length }} 只</b>
+          <span>{{ g.current }}%<template v-if="plan?.total"> → {{ g.after }}%</template> · {{ money(g.shockLoss) }}</span>
+        </div>
+        <p>金额为{{ plan?.total ? '试算加仓后' : '当前' }}该组基金同时跌 5% 的假设损失，其他基金不变。</p>
+      </template>
     </details>
     <template v-if="plan">
       <div class="result" aria-live="polite">
@@ -58,6 +67,7 @@ const dates = computed(() => [...new Set(props.rows.map(r => r.fund.latest))].jo
         <p v-if="plan.total && plan.cashPool > (portfolio.cashPool ?? 0)">含假设资金 {{ money(plan.cashPool - (portfolio.cashPool ?? 0)) }}，不与原方案叠加。</p>
         <p v-if="!plan.blocked">按资金池 {{ money(plan.cashPool) }} 试算，风控上限 {{ money(plan.ceiling) }}。</p>
       </div>
+      <p v-if="plan.total && stress">历史最差 6 天平均变动 {{ signedMoney(stress.current.mean) }} → {{ signedMoney(stress.after.mean) }}</p>
       <p v-if="plan.total && grouped && grouped.groups[0].after > 50" class="invalid">
         试算后，{{ grouped.groups[0].name }}同向组占 {{ grouped.groups[0].after }}%，组内同跌 5% 约损失 {{ money(grouped.groups[0].shockLoss) }}。
       </p>
@@ -104,6 +114,7 @@ input::placeholder { font-size: 13px; }
 .choices button > b { max-width: 40%; overflow-wrap: anywhere; }
 small { display: block; margin-top: 2px; }
 .risk { font-size: 12px; }
+.risk > b { display: block; margin-top: 8px; }
 .risk div { display: flex; flex-wrap: wrap; justify-content: space-between; padding: 6px 0 0; }
 summary { margin-top: 9px; cursor: pointer; }
 details p { margin-top: 6px; }

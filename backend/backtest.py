@@ -105,18 +105,19 @@ def replay_input(nav, quarters, prices, volumes, indexes):
         paths[code] = dict(series=series[40:], history=history_rows, prior=series[:40],
                            eligible=max(earliest, FIRST) if code == "024481" else earliest)
     navs = {code: {row[0]: row[2] for row in full} for code, (_, full) in nav.items()}
-    multipliers, multi = {}, {}
+    multipliers, multi, groups = {}, {}, {}
     for day in window[warmup:]:
         if day < paths["024481"]["eligible"]:
             continue
         snapshot = reference(day, indexes, navs, dual=True)
         expanded = reference(day, indexes, navs)
         if expanded and len(expanded["matches"]) == len(FUNDS):
+            groups[day] = {code: x["symbol"] for code, x in expanded["matches"].items()}
             multi[day] = {code: x["multiple"] for code, x in expanded["matches"].items()}
         if snapshot and len(snapshot["matches"]) == len(FUNDS):
             multipliers[day] = {code: x["multiple"] for code, x in snapshot["matches"].items()}
     return dict(paths=paths, dates=window[warmup:], start=calendar[0],
-                middle=anniversary(end, 1), multipliers=multipliers, multi=multi, extendedNav=long_history(nav, end))
+                middle=anniversary(end, 1), multipliers=multipliers, multi=multi, groups=groups, extendedNav=long_history(nav, end))
 
 
 if __name__ == "__main__":

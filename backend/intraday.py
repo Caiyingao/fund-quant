@@ -259,8 +259,9 @@ def parse_stamp(raw_stamp):
     raise ValueError(f"无法解析时间戳: {raw_stamp}")
 
 
-def quotes(symbols):
-    unique = sorted(set(symbols))
+def quote_batch(symbols):
+    # The core ETF set always goes first, even if an optional stock request is rate-limited.
+    unique = sorted(set(symbols), key=lambda s: (s not in BASKET, s))
     result = {}
     for start in range(0, len(unique), 30):
         batch = unique[start:start + 30]
@@ -270,7 +271,7 @@ def quotes(symbols):
         except requests.RequestException as err:
             if err.response is not None and err.response.status_code in (403, 429):
                 print("::warning::行情服务限制访问，停止本轮剩余批次", err.response.status_code)
-                break
+                return result, True
             print("行情不可用", type(err).__name__)
             continue
         for symbol, raw in re.findall(r'v_([a-z]{2}\d{5,6})="([^"]+)"', r.content.decode("gb18030", "replace")):
@@ -284,7 +285,40 @@ def quotes(symbols):
                     result[symbol] = (stamp, (last_p / prev_p - 1) * 100, prev_p)
             except (ValueError, IndexError):
                 continue
-    return result
+    return result, False
+
+
+def quotes(symbols):
+    return quote_batch(symbols)[0]
+
+
+def sample_quotes(symbols, models, fetch=quote_batch, clock=lambda: datetime.now(TZ), sleep=time.sleep):
+    """One full tail retry, never splice quotes from different attempts."""
+    ticks, limited = fetch(symbols)
+    now = clock()
+    if window(now) != "尾盘":
+        return ticks, now, 1
+    start = now.replace(hour=14, minute=45, second=0, microsecond=0)
+    cutoff = start + timedelta(minutes=5)
+
+    def valid(batch, at):
+        return {k: t for k, t in batch.items() if t[0] >= start and 0 <= (at-t[0]).total_seconds() <= 180}
+
+    def covered(batch):
+        return {c for c, m in models.items() if m and all(s in batch for s in m["symbols"])
+                and (not m["useHybrid"] or sum(w for s, w in m["top10"] if s in batch) >= m["top10WeightSum"] * 0.45)}
+
+    ticks = valid(ticks, now)
+    expected = sum(bool(m) for m in models.values())
+    if limited or len(covered(ticks)) == expected or now + timedelta(seconds=45) >= cutoff:
+        return ticks, now, 1
+    sleep(12)
+    if clock() >= cutoff:
+        return ticks, clock(), 1
+    retry, _ = fetch(symbols)
+    now = clock()
+    ticks, retry = valid(ticks, now), valid(retry, now)
+    return (retry if covered(retry) >= covered(ticks) else ticks), now, 2
 
 
 def _eval_ridge(y, x, is_active, lam):
@@ -328,11 +362,10 @@ def fit(fund, prices, quarters, tail_errors):
     lam = 10.0 if is_active else 5.0
 
     beta_etf, errs_etf = _eval_ridge(y, x_etf, is_active, lam)
-    mae_etf = float(np.mean(errs_etf))
 
     use_hybrid = False
     chosen_beta, chosen_errors = beta_etf, errs_etf
-    latest_q = quarters[0] if quarters else None
+    latest_q = next((q for q in quarters if q["disclosedAfter"] <= rows[-1][0]), None)
     latest_valid_top10 = [(sym, w) for sym, w in (latest_q["holdings"] if latest_q else []) if len(prices.get(sym, {})) >= 80]
     top10_weight_sum = round(sum(w for _, w in latest_valid_top10), 1)
     style_drift = False
@@ -374,8 +407,8 @@ def fit(fund, prices, quarters, tail_errors):
                 if np.isfinite(x_top).all():
                     x_hyb = np.hstack([x_top, x_etf])
                     beta_hyb, errs_hyb = _eval_ridge(y, x_hyb, True, 10.0)
-                    mae_hyb = float(np.mean(errs_hyb))
-                    if mae_hyb < mae_etf:
+                    # Choose on the older half, reserve the last 20 closes for diagnostics.
+                    if np.mean(errs_hyb[:-20]) < np.mean(errs_etf[:-20]):
                         use_hybrid = True
                         chosen_beta, chosen_errors = beta_hyb, errs_hyb
                         err_recent15 = float(np.mean(errs_hyb[-15:]))
@@ -385,7 +418,7 @@ def fit(fund, prices, quarters, tail_errors):
                             drift_note = f"近 15 日重仓拟合误差放大（{err_recent15:.2f}% vs 前期 {err_prior25:.2f}%），疑似季中调仓"
                     else:
                         style_drift = True
-                        drift_note = "季报重仓拟合不如 ETF 篮子，已自动降级为纯 ETF 回归（疑似大幅换仓）"
+                        drift_note = "前 20 日重仓融合未改善误差，使用 ETF 篮子"
 
     mae = float(np.mean(chosen_errors))
     recent_mae = float(np.mean(chosen_errors[-20:]))
@@ -417,6 +450,8 @@ def fit(fund, prices, quarters, tail_errors):
             closeMAE=round(mae, 3),
             recentMAE=round(recent_mae, 3),
             valDays=VAL_WINDOW,
+            holdoutDays=20,
+            holdoutEtfMAE=round(float(np.mean(errs_etf[-20:])), 3),
             weighted=is_active,
             method=method,
             styleDrift=style_drift,
@@ -475,12 +510,19 @@ def assess(fund, model, prices, ticks, now, session):
     if any(s not in ticks for s in symbols):
         item["reason"] = "ETF 行情不完整"
         return item, None
+    if session == "尾盘":
+        start = now.replace(hour=14, minute=45, second=0, microsecond=0)
+        ticks = {s: t for s, t in ticks.items() if t[0] >= start}
+        if any(s not in ticks for s in symbols):
+            item["reason"] = "等待 14:45 后的行情"
+            return item, None
     etf_oldest = min(ticks[s][0] for s in symbols)
     item["asOf"] = etf_oldest.isoformat(timespec="seconds")
     if not closing and any(not 0 <= (now - ticks[s][0]).total_seconds() <= 180 for s in symbols):
         item["reason"] = "行情时间异常或滞后超过 3 分钟"
         return item, None
-    if any(abs(prices[s][fund["latest"]] / ticks[s][2] - 1) > 0.005 for s in symbols):
+    if any(not (ticks[s][2] > 0 and abs(prices[s][fund["latest"]] / ticks[s][2] - 1) <= 0.005)
+           for s in symbols):
         item["reason"] = "行情昨收与日线不一致"
         return item, None
 
@@ -653,8 +695,7 @@ def publish():
         delay = (now.replace(hour=14, minute=45, second=15, microsecond=0) - now).total_seconds()
         if 0 < delay <= 39 * 60:
             time.sleep(delay)
-    ticks = quotes(all_symbols)
-    now = datetime.now(TZ)
+    ticks, now, attempts = sample_quotes(all_symbols, models)
     day = now.date().isoformat()
     session = window(now)
     if session == "已收盘":
@@ -706,6 +747,7 @@ def publish():
         generated=now.isoformat(timespec="seconds"),
         base=report["generated"],
         session=session,
+        attempts=attempts,
         day=day,
         funds=result,
     )

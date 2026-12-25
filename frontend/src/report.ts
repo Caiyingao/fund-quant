@@ -1,4 +1,4 @@
-import { parsePortfolio, type HoldingsFile } from './portfolio'
+import { FUND_CODES, parsePortfolio, type HoldingsFile } from './portfolio'
 import { computed, onMounted, onUnmounted, shallowRef } from 'vue'
 
 export type Mode = 'step' | 'hold' | 'cross'
@@ -161,6 +161,8 @@ export interface Snapshot {
   quality: string
   closeMAE?: number
   recentMAE?: number
+  holdoutEtfMAE?: number
+  holdoutDays?: number
   valDays?: number
   weighted?: boolean
   method?: string
@@ -181,6 +183,7 @@ export interface Pulse {
   day: string
   generated: string
   base: string
+  attempts?: number
   session: string
   funds: Snapshot[]
 }
@@ -227,6 +230,7 @@ export interface Report {
   generated: string
   engine: string
   scope: 'portfolio'
+  cachedNavs?: string[]
   portfolio: HoldingsFile
   funds: Fund[]
   pulse?: Pulse
@@ -245,6 +249,28 @@ export function reportInterval(time: number) {
   if (clock >= '14:45' && clock < '15:00') return 30_000
   if ((clock >= '09:30' && clock < '11:30') || (clock >= '13:00' && clock < '15:30')) return 60_000
   return 5 * 60_000
+}
+
+// Dashboard, publisher and reminder share the same report boundary.
+export function validateReport(content: Report, previous?: Report) {
+  const { funds, pulse, generated } = content
+  if (content.scope !== 'portfolio' || !Array.isArray(funds) || funds.length !== FUND_CODES.length ||
+      funds.some((f, i) => f.code !== FUND_CODES[i] || !(f.forDay > f.latest) || !Array.isArray(f.series) ||
+        last(f)?.[0] !== f.latest || f.series.some(([day, nav], j) => !Number.isFinite(nav) || nav <= 0 ||
+          (j > 0 && day <= f.series[j - 1][0])))) {
+    throw new Error('基金代码或净值日期异常')
+  }
+  if (!pulse || pulse.base !== generated || !Number.isFinite(Date.parse(generated)) ||
+      !(Date.parse(pulse.generated) >= Date.parse(generated)) ||
+      !Array.isArray(pulse.funds) || pulse.funds.length !== funds.length ||
+      pulse.funds.some((f, i) => f.code !== funds[i].code || f.latest !== funds[i].latest || !Array.isArray(f.history))) {
+    throw new Error('盘中数据版本不一致')
+  }
+  if (previous && (Date.parse(pulse.generated) < Date.parse(previous.pulse?.generated ?? previous.generated) ||
+      funds.some((f, i) => f.latest < previous.funds[i].latest))) {
+    throw new Error('报告时间倒退')
+  }
+  content.portfolio = parsePortfolio(content.portfolio)
 }
 
 export function useReport() {
@@ -275,16 +301,7 @@ export function useReport() {
       })
       if (!res.ok) throw new Error(String(res.status))
       const content: Report = await res.json()
-      if (content.scope !== 'portfolio' || content.funds?.length !== 5) throw new Error('报告缺少基金')
-      content.portfolio = parsePortfolio(content.portfolio)
-      const pulse = content.pulse
-      if (pulse && (pulse.base !== content.generated || pulse.funds.length !== 5 ||
-        pulse.funds.some((f, i) => f.code !== content.funds[i]?.code || !Array.isArray(f.history)))) {
-        throw new Error('盘中数据版本不一致')
-      }
-      if (data.value && (content.pulse?.generated ?? content.generated) < (data.value.pulse?.generated ?? data.value.generated)) {
-        throw new Error('报告时间倒退')
-      }
+      validateReport(content, data.value)
       data.value = content
       error.value = false
     } catch {

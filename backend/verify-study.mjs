@@ -122,3 +122,21 @@ for (const p of [dca, ...dca.blocks]) {
   }
 }
 console.log('Verified extended NAV-only loss controls, independent periods and matched-capital decomposition')
+
+const deposits = study.deposits
+assert.equal(deposits.full.start, dca.start)
+assert.equal(deposits.full.end, dca.end)
+assert.equal(deposits.blocks.length, dca.blocks.length)
+for (const test of [deposits.full, deposits.stress, ...deposits.blocks]) {
+  assert.equal(test.paths, 24)
+  assert(test.wins + test.ties <= test.paths && test.shallower <= test.paths)
+  assert(Number.isFinite(test.vsHalf) && Number.isFinite(test.medianDelta))
+  assert.deepEqual(test.results.map(r => r.label), ['hold', 'depositDca', 'base', 'limited', 'half'])
+  assert.equal(test.results[0].spent, 0)
+  assert.equal(test.results[1].spent, 10000)
+  for (const r of test.results) {
+    assert(r.spent >= 0 && r.spent <= 10000.1 && Number.isFinite(r.gain))
+    assert(r.worst >= -100 && r.worst <= r.drawdown && r.drawdown <= 0)
+  }
+}
+console.log('Verified paired irregular deposits, single-group limits and half-size comparator')

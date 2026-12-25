@@ -6,7 +6,7 @@ import { brake, validation } from './adaptive.mjs'
 import assert from 'node:assert/strict'
 import { codes, compare, constantExposure, modes, rebalance, statistics, targets } from './strategies.mjs'
 
-const { paths, dates, start: boundary, middle, multipliers, multi, extendedNav } = JSON.parse(readFileSync(0, 'utf8'))
+const { paths, dates, start: boundary, middle, multipliers, multi, groups, extendedNav } = JSON.parse(readFileSync(0, 'utf8'))
 assert.deepEqual(Object.keys(paths).sort(), [...codes].sort(), '只允许五只指定基金')
 const cents = n => Math.round(n * 100) / 100
 const last = dates.length - 1
@@ -50,7 +50,7 @@ const model = fundsAt.map((funds, i) => {
 })
 
 function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, reuse = false, interval = 5, invested = 8000, offset = 0, scale = 1, schedule, trace, staged = false, factors = multipliers,
-  tape = standard, trim = false, ledger } = {}) {
+  tape = standard, trim = false, ledger, deposits, capGroup = false, halfBuys = false } = {}) {
   const { dates, join, nav, history, fundsAt } = tape
   const dynamic = ['trend', 'vol', 'crowd', 'mix', 'monthly', 'defense', 'adaptive'].includes(mode)
   const cadence = mode === 'monthly' ? 20 : interval
@@ -58,10 +58,13 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
   const portfolio = { funds: {}, cashPool: 50000 - codes.length * invested, poolDraws: [] }
   const orders = []
   let proceeds = 0, peak = 50000, drawdown = 0, value = peak, fees = 0
+  // All paired variants start with the same wealth. Funds not yet released earn zero.
+  let unreleased = deposits ? 10000 : 0
+  portfolio.cashPool -= unreleased
   let reserved = 0, control = 1, blocked = 0, restored = 0
   const matureDate = new Date(Date.parse(dates[start]) - 31 * 86400000).toISOString().slice(0, 10)
   function seed(code, day, confirmDate) {
-    const shares = invested === 10000 ? Math.floor(invested / nav(code, day) * 100) / 100 : cents(invested / nav(code, day))
+    const shares = (deposits || invested === 10000) ? Math.floor(invested / nav(code, day) * 100) / 100 : cents(invested / nav(code, day))
     const cost = cents(invested / (1 - initialLoss))
     portfolio.funds[code] = { lots: [{ shares, cost, confirmDate }], unlock: 0 }
     portfolio.cashPool += invested - shares * nav(code, day)
@@ -79,6 +82,11 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
       }
     }
     const day = dates[i]
+    if (deposits?.[i]) {
+      unreleased -= deposits[i]
+      portfolio.cashPool += deposits[i]
+      assert(unreleased >= 0)
+    }
     while (settlements.length && settlements[0].available <= i) {
       const credit = settlements.shift().amount
       proceeds -= credit
@@ -86,7 +94,7 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
     }
     const funds = fundsAt[i].map(f => ({ ...f, locked: i < portfolio.funds[f.code].unlock }))
     const rows = decisionInputs(funds, { day, rows: [], status: '收盘回放' }, portfolio)
-    value = reserved + proceeds + portfolio.cashPool + rows.reduce((s, r) => s + r.holding.amount, 0)
+    value = unreleased + reserved + proceeds + portfolio.cashPool + rows.reduce((s, r) => s + r.holding.amount, 0)
     assert(Number.isFinite(value) && value > 0 && portfolio.cashPool >= -0.001 && proceeds >= -0.001)
     if (ledger && i < end) {
       // Attribution only. These returns never enter the order path.
@@ -95,12 +103,18 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
       ledger.push({ capital, pnl })
     }
     curve.push(value)
-    exposures.push(1 - (reserved + portfolio.cashPool + proceeds) / value)
+    exposures.push(1 - (unreleased + reserved + portfolio.cashPool + proceeds) / value)
     if (trace) trace.push(exposures.at(-1))
     peak = Math.max(peak, value)
     drawdown = Math.min(drawdown, (value / peak - 1) * 100)
     if (i === end || mode === 'hold') continue
-    if (mode === 'fixedDca' || mode === 'indexDca') {
+    if (mode === 'depositDca') {
+      if (!deposits[i]) continue
+      for (const r of rows) {
+        r.verdict = 'buy'
+        r.allocation.suggestedAmount = deposits[i] / codes.length
+      }
+    } else if (mode === 'fixedDca' || mode === 'indexDca') {
       if ((i - start) % 20) continue
       const amount = 10000 / Math.ceil((end - start) / 20) / codes.length
       const planned = rows.map(r => amount * (mode === 'indexDca' ? factors[day][r.fund.code] : 1))
@@ -169,6 +183,13 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
         }
       }
       allocateDecisions(rows, portfolio, day, mode === 'blendDca' ? factors[day] : undefined)
+      if (capGroup) limitGroup(rows, groups[day])
+      if (halfBuys) for (const r of rows) {
+        if (r.verdict !== 'buy') continue
+        const amount = Math.floor(r.allocation.suggestedAmount * 50) / 100
+        if (amount < 10) r.verdict = 'hold'
+        else r.allocation.suggestedAmount = amount
+      }
       // Isolate one change to the base policy. At most one cut per loss episode.
       if (trim) for (const r of rows) {
         const entry = portfolio.funds[r.fund.code]
@@ -237,6 +258,7 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
       }
     }
   }
+  assert.equal(unreleased, 0)
   const adds = orders.filter(o => o.side === 'add')
   const mature = adds.filter(o => o.forward10 !== null)
   return { gain: cents((value / 50000 - 1) * 100), value: cents(value), drawdown: cents(drawdown),
@@ -245,6 +267,76 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
     fees: cents(fees), cash: cents(portfolio.cashPool), unallocated: cents(proceeds + reserved),
     ...(mode === 'adaptive' ? { blocked, restored } : {}),
     ...statistics(curve, exposures, orders, 50000), orders }
+}
+// Research only. Limit incremental buys, never force sales or redirect unspent funds.
+function limitGroup(rows, labels) {
+  const values = new Map()
+  let total = 0
+  for (const r of rows) {
+    const group = labels[r.fund.code]
+    assert(group)
+    total += r.holding.amount
+    values.set(group, (values.get(group) ?? 0) + r.holding.amount)
+  }
+  for (const r of rows.filter(r => r.verdict === 'buy').sort((a, b) => a.allocation.priority - b.allocation.priority)) {
+    const group = labels[r.fund.code]
+    const current = values.get(group)
+    const room = Math.floor((total * 0.55 - current) / 0.45 * 100) / 100
+    const amount = Math.min(room, r.allocation.suggestedAmount)
+    if (amount < 10) {
+      r.verdict = 'hold'
+      r.allocation.suggestedAmount = 0
+      continue
+    }
+    r.allocation.suggestedAmount = amount
+    total += amount
+    values.set(group, current + amount)
+    assert(values.get(group) <= 0.55 * total + 0.001)
+  }
+}
+
+// Vary the timing and size of deposits, not the quote path. No parameter selection.
+function irregular(start, end, friction = 0) {
+  const outcomes = []
+  const num = 24
+  for (let seed = 1; seed <= num; seed++) {
+    let state = Math.imul(seed, 2654435761) >>> 0
+    const pick = n => {
+      state = (Math.imul(1664525, state) + 1013904223) >>> 0
+      return Math.floor(state / 4294967296 * n)
+    }
+    const amounts = [200, 300, 400, 600, 800, 1000, 1200, 1500, 1800, 2200]
+    const deposits = {}
+    for (let slot = 0; slot < 10; slot++) {
+      const a = start + Math.floor(slot * (end - start) / 10)
+      const b = start + Math.floor((slot + 1) * (end - start) / 10)
+      deposits[a + pick(b-a)] = amounts.splice(pick(amounts.length), 1)[0]
+    }
+    const outcomesForPath = ['hold', 'depositDca', 'base', 'limited', 'half'].map(label => {
+      const { orders, gain, drawdown, exposure, value } = simulate(['limited', 'half'].includes(label) ? 'base' : label,
+        start, end, 0.25, { deposits, capGroup: label === 'limited', halfBuys: label === 'half', friction })
+      const spent = cents(orders.filter(o => o.side !== 'sell').reduce((s, o) => s + o.amount, 0))
+      assert(spent <= 10000.01 && orders.every(o => o.fill > o.day && !o.underwater))
+      if (label === 'depositDca') assert.equal(spent, 10000)
+      return { label, gain, drawdown, exposure, spent, value }
+    })
+    outcomes.push(outcomesForPath)
+  }
+  const median = xs => {
+    xs.sort((a,b) => a - b)
+    return cents((xs[num/2-1] + xs[num/2]) / 2)
+  }
+  const results = outcomes[0].map(({ label }, j) => {
+    const column = outcomes.map(r => r[j])
+    return { label, gain: median(column.map(c => c.gain)), drawdown: median(column.map(c => c.drawdown)),
+      worst: Math.min(...column.map(c => c.drawdown)), spent: median(column.map(c => c.spent)),
+      exposure: median(column.map(c => c.exposure)) }
+  })
+  const changes = outcomes.map(r => r[3].value - r[2].value)
+  return { start: dates[start], end: dates[end], paths: num, results,
+    wins: changes.filter(x => x > 0).length, ties: changes.filter(x => x === 0).length,
+    shallower: outcomes.filter(r => r[3].drawdown > r[2].drawdown).length,
+    medianDelta: median(changes), vsHalf: median(outcomes.map(r => r[3].value - r[4].value)) }
 }
 function pair(start, end, loss) {
   const base = simulate('base', start, end, loss)
@@ -327,6 +419,9 @@ function dcaRun(start, end) {
 const dcaBlocks = []
 for (let i = dcaStart; i + 60 <= last; i += 60) dcaBlocks.push(dcaRun(i, i + 60))
 result.comparison.dca = { ...dcaRun(dcaStart, last), blocks: dcaBlocks }
+const depositBlocks = []
+for (let i = dcaStart; i + 60 <= last; i += 60) depositBlocks.push(irregular(i, i+60))
+result.comparison.deposits = { full: irregular(dcaStart, last), stress: irregular(dcaStart, last, 0.002), blocks: depositBlocks }
 result.comparison.validation = validation(simulate, dates, begin, last)
 // Isolated comparison. Both variants start with the same historical loss and settlement rules.
 function compareRecovery(start, end, options = {}) {

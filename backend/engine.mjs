@@ -9,4 +9,5 @@ const hook = registerHooks({
 })
 export const { decisionInputs, allocateDecisions, market, buildAllDecisions } = await import(src + 'conditions.ts')
 export const { calibrateLots, lotFeeRate, parsePortfolio } = await import(src + 'portfolio.ts')
+export const { validateReport } = await import(src + 'report.ts')
 hook.deregister()

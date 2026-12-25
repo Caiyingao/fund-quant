@@ -3,6 +3,7 @@ import { computed, useTemplateRef } from 'vue'
 import { shortNames } from './conditions'
 import type { observe } from './portfolioRisk'
 import { money, pct, type Fund, type Ma500, type SignalReview } from './report'
+import DepositStudy from './DepositStudy.vue'
 import LossStudy from './LossStudy.vue'
 import Ma500Panel from './Ma500Panel.vue'
 import type { DecisionRow } from './conditions'
@@ -81,6 +82,7 @@ const number = (n: number | null, percent = false) => n === null ? '—' :
         </div>
       </section>
       <p v-else class="panel body">等待核实五只基金的同日净值和 GitHub 持仓。下方历史研究独立于个人账户。</p>
+      <DepositStudy />
       <LossStudy />
       <ForwardReview :funds="funds" :review="review" />
       </div>

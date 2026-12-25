@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { Clock3, SlidersHorizontal } from '@lucide/vue'
-import { money, pct, signedMoney } from './report'
+import { money, pct, signedMoney, type Pulse } from './report'
 import type { DecisionRow, Market } from './conditions'
 
 const props = defineProps<{
   rows: DecisionRow[]
   market: Market
   cashPool: number
+  pulse?: Pulse
+  cachedNavs?: string[]
 }>()
 
 defineEmits<{ edit: [] }>()
@@ -37,7 +39,7 @@ const summary = computed(() => {
   const allHold = rows.every(r => r.guide?.label === '持有观察')
   const holdCount = rows.filter(r => r.verdict === 'hold').length
   const totalBuyAmt = buyRows.reduce((s, r) => s + r.allocation.suggestedAmount, 0)
-  const totalSellShares = sellRows.reduce((s, r) => s + r.sellSharesNow, 0)
+  const actions = [...sellRows, ...buyRows.sort((a, b) => (a.allocation.priority ?? 99) - (b.allocation.priority ?? 99))]
 
   const parts: string[] = []
   if (sellRows.length) parts.push(`${sellRows.length} 只减仓`)
@@ -71,7 +73,7 @@ const summary = computed(() => {
     referenceCount: references.length,
     holdCount,
     totalBuyAmt,
-    totalSellShares,
+    actions,
     headline,
     nextLook,
   }
@@ -123,10 +125,15 @@ const timing = computed(() => {
       </div>
       <div>
         <b :class="{ peach: summary.sellCount }">{{ summary.sellCount }}</b> 只
-        <span>减仓{{ summary.totalSellShares > 0 ? ` · ${summary.totalSellShares.toFixed(2)}份` : '' }}</span>
+        <span>减仓</span>
       </div>
     </div>
 
+    <div v-if="summary.actions.length" class="action-lines">
+      <div v-for="r in summary.actions" :key="r.fund.code"><b>{{ r.name }}</b>
+        <span>{{ r.verdict === 'sell' ? '减仓 ' + r.sellSharesNow.toFixed(2) + ' 份' : '加仓 ' + money(r.allocation.suggestedAmount) }}</span>
+      </div>
+    </div>
     <div class="asset-bar">
       <div class="asset-main">
         <span class="asset-label">持仓市值 / 现金池 {{ money(cashPool) }}</span>
@@ -153,9 +160,26 @@ const timing = computed(() => {
     <b>{{ market.status }}</b>
     <span>{{ timing }}</span>
   </div>
+  <details v-if="pulse" class="freshness">
+    <summary>数据核对 · {{ pulse.generated.slice(5,10) }} {{ pulse.generated.slice(11,19) }} 生成</summary>
+    <p>{{ market.bookStatus || '已核对最新持仓' }} · 当前可用于判断 {{ rows.filter(r => r.isLiveDecision && r.verdict !== 'pending').length }}/5 只</p>
+    <p v-if="pulse.attempts === 2">尾盘已补采一次，使用单一批次行情。</p>
+    <p v-if="cachedNavs?.length">以下使用已核实的同日净值缓存，行情仍单独校验。</p>
+    <div v-for="r in rows" :key="r.fund.code">
+      <b>{{ r.name.slice(0,4) }}</b>
+      <span>{{ r.fund.latest.slice(5) }}{{ cachedNavs?.includes(r.fund.code) ? ' 缓存' : ' 净值' }}</span>
+      <span>{{ r.verdict === 'pending' ? r.reason : (r.snapshot?.asOf?.slice(11,19) ?? '') + ' 行情有效' }}</span>
+    </div>
+  </details>
 </template>
 
 <style scoped>
+.action-lines { font-size: 13px; border-top: 1px solid #ffffff40; margin-top: 10px; }
+.action-lines div { display: flex; justify-content: space-between; gap: 8px; padding-top: 8px; }
+.freshness { padding: 0 16px 9px; color: var(--soft); font-size: 12px; border-bottom: 1px solid var(--line); line-height: 1.6; }
+.freshness summary { color: var(--teal); padding: 5px 0; }
+.freshness div { display: grid; grid-template-columns: 4.2em 6.2em 1fr; gap: 5px; padding: 6px 0; border-top: 1px solid var(--line); }
+.freshness p { margin: 4px 0 8px; }
 .summary {
   position: relative;
   isolation: isolate;

@@ -78,3 +78,45 @@ partial = reference(day, fixtures, navs)
 assert partial["missing"] == ["通信设备"] and set(partial["matches"]) == {"017470"}
 assert reference(day, {}, navs) is None
 print("Verified close-only marks, MA500 thresholds, required history and no look-ahead")
+
+# One delayed full-batch retry; never splice valid symbols from different attempts.
+from intraday import sample_quotes
+from report import confirmed_records
+from tempfile import TemporaryDirectory
+from pathlib import Path
+
+early = now.replace(minute=45, second=15)
+test_models = {"a": {"symbols": ["A"], "useHybrid": False},
+               "b": {"symbols": ["B"], "useHybrid": False}}
+fresh_tick = (early, 1, 1)
+prior_tick = (early - timedelta(seconds=16), 1, 1)
+def check_retry(first, second, limited=False, at=early):
+    samples = iter([(first, limited), (second, False)])
+    return sample_quotes(["A","B"], test_models, lambda _: next(samples), lambda: at, lambda _: None)
+
+valid_batch = {"A": fresh_tick, "B": fresh_tick}
+assert check_retry({"A": prior_tick}, valid_batch) == (valid_batch, early, 2)
+assert check_retry({"A": fresh_tick}, {"B": fresh_tick})[0] == {"A": fresh_tick}
+assert check_retry({"A": prior_tick}, valid_batch, True)[2] == 1
+assert check_retry(valid_batch, {})[2] == 1
+assert check_retry({}, valid_batch, at=now)[2] == 1
+assert not assess(report["funds"][-1], model, prices, dict.fromkeys(ticks, prior_tick), early, "尾盘")[1]
+
+# A stale or mismatched local NAV cache must never authorize a fallback.
+def unavailable(_):
+    raise ValueError("offline")
+with TemporaryDirectory() as tmp:
+    cache = Path(tmp)
+    rows = [[d, 1, 1] for d in dates[-81:-1]]
+    assert not confirmed_records(cache, now, lambda _: (rows, rows))[1]
+    assert confirmed_records(cache, now, unavailable)[1] == list(FUNDS)
+    for t in (now + timedelta(days=1), now):
+        if t == now:
+            (cache / "024481.json").write_text((cache / "017470.json").read_text())
+        try:
+            confirmed_records(cache, t, unavailable)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("reused stale or wrong-fund NAV")
+print("Verified timestamp rejection, rate limit, no mixed batches and NAV cache isolation")

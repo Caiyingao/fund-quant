@@ -1,6 +1,8 @@
 """Publish NAVs, current portfolio values and benchmark simulations."""
 import json
 import math
+import os
+import time
 import re
 from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor
@@ -34,6 +36,16 @@ def parse_iso_date(s):
 
 
 def download(code):
+    for attempt in range(2):
+        try:
+            return fetch_nav(code)
+        except requests.RequestException as exc:
+            if attempt or (exc.response is not None and exc.response.status_code in (403, 429)):
+                raise
+            time.sleep(1)
+
+
+def fetch_nav(code):
     url = f"https://fund.eastmoney.com/pingzhongdata/{code}.js"
     response = requests.get(url, timeout=18, headers={"User-Agent": "Mozilla/5.0"})
     response.raise_for_status()
@@ -305,13 +317,59 @@ def portfolio_snapshot(funds):
     return portfolio
 
 
+def confirmed_records(cache, now=NOW, fetch=download):
+    """Cache public NAV history only. Only a verified prior session may back a new live estimate."""
+    trading_day = now.date().isoformat()
+    prior = opendate[bisect_right(opendate, trading_day) - 1]
+    if prior == trading_day and now.hour < 15:
+        prior = opendate[opendate.index(prior) - 1]
+
+    def load(code):
+        stored = cache / f"{code}.json" if cache else None
+        cached = None
+        if stored and stored.exists():
+            try:
+                saved = json.loads(stored.read_text())
+                old = saved["data"]
+                if (saved["code"] == code and len(old[0]) >= 61 and old[0] == old[1][-len(old[0]):]
+                        and [r[0] for r in old[0]] == [d for d in opendate if old[0][0][0] <= d <= prior]
+                        and old[0][-1][0] == prior and all(math.isfinite(n) and n > 0
+                           for _, a, b in old[1] for n in (a, b))):
+                    cached = old
+            except (ValueError, KeyError, TypeError, IndexError, OSError):
+                print("::warning::忽略无效净值缓存", code)
+        try:
+            fresh = fetch(code)
+        except (requests.RequestException, ValueError, TypeError, KeyError, IndexError):
+            if cached is None:
+                raise
+            return cached, True
+        last = fresh[0][-1][0]
+        if last > prior:
+            raise ValueError(f"{code} 出现尚未收盘的净值")
+        if cached is not None and last < prior:
+            return cached, True
+        if stored:
+            stored.write_text(json.dumps(dict(code=code, data=fresh), allow_nan=False))
+        return fresh, False
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        loaded = list(pool.map(load, FUNDS))
+    return [v for v, _ in loaded], [c for c, (_, fallback) in zip(FUNDS, loaded) if fallback]
+
+
 if __name__ == "__main__":
-    with ThreadPoolExecutor(max_workers=5) as pool:
-        records = list(pool.map(download, FUNDS))
+    cache = Path(os.environ["RUNNER_TEMP"]) / "fund-nav" if os.getenv("GITHUB_ACTIONS") else None
+    if cache:
+        cache.mkdir(exist_ok=True)
+    records, fallback = confirmed_records(cache)
+    if fallback:
+        print("::warning::使用已核实同日净值缓存", fallback)
     funds = [analyze(code, rows, full_rows) for code, (rows, full_rows) in zip(FUNDS, records)]
     report = dict(
         generated=NOW.isoformat(timespec="seconds"),
         engine=xa.__version__,
+        cachedNavs=fallback,
         start=FIRST,
         scope="portfolio",
         portfolio=portfolio_snapshot(funds),

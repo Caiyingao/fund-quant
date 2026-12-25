@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
-import { market, buildAllDecisions } from './engine.mjs'
-import { referenceRisk } from '../frontend/src/portfolioRisk.ts'
+import { market, buildAllDecisions, validateReport } from './engine.mjs'
+import { referenceRisk, historicalStress } from '../frontend/src/portfolioRisk.ts'
 import { rememberEstimates, tailQuality } from './audit.mjs'
 const { planBuys, parseBudget } = await import('../frontend/src/conditions.ts')
 const { reportInterval } = await import('../frontend/src/report.ts')
@@ -11,6 +11,26 @@ import { usePortfolio, retryTime } from '../frontend/src/portfolio.ts'
 
 const report = JSON.parse(readFileSync(new URL('../frontend/public/report.json', import.meta.url)))
 const { funds, pulse, portfolio } = report
+validateReport(structuredClone(report))
+for (const change of [
+  d => { d.funds[0].code = d.pulse.funds[0].code = d.funds[1].code },
+  d => { d.funds[0].series.at(-1)[1] = 0 },
+  d => { d.pulse.funds[0].latest = '2000-01-01' },
+  d => { d.pulse.generated = 'invalid' },
+  d => { const f = d.funds[0]; f.series.pop(); d.pulse.funds[0].latest = f.latest = f.series.at(-1)[0] },
+]) {
+  const copy = structuredClone(report)
+  change(copy)
+  assert.throws(() => validateReport(copy, report))
+}
+const positions = funds.map(f => ({ holding: { amount: 100 }, fund: { code: f.code, latest: '120',
+  series: Array.from({ length: 121 }, (_, i) => [String(i).padStart(3, '0'), 0.9 ** Math.min(i, 6)]) } }))
+const stress = historicalStress(positions, [{ code: funds[0].code, amount: 100 }])
+assert.equal(stress.current.mean, -50)
+assert.equal(stress.after.mean, -60)
+positions[0].fund.series[4][0] = 'wrong-day'
+assert.equal(historicalStress(positions), null)
+console.log('Verified roster, snapshot dates, per-fund rollbacks and synchronized stress losses')
 const day = funds[0].forDay
 const stamp = time => day + 'T' + time + ':00+08:00'
 const at = time => Date.parse(stamp(time))

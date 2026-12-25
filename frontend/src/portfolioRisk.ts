@@ -110,3 +110,30 @@ export function referenceRisk(reference: Ma500 | null | undefined,
     shockLoss: Math.round((g.amount + g.added) * 5) / 100,
   })).sort((a, b) => b.after - a.after) }
 }
+
+// Reprice today's confirmed positions on the same historical date for every fund.
+// Never combine five independent worst days or turn a stress loss into a forecast.
+export function historicalStress(rows: { fund: Pick<Fund, 'series' | 'code' | 'latest'>; holding: { amount: number } }[],
+  additions: { code: string; amount: number }[] = []) {
+  const n = 120
+  const days = rows[0]?.fund.series.slice(-n - 1).map(r => r[0])
+  if (rows.length !== 5 || days.length !== n + 1 || !rows.some(r => r.holding.amount > 0)) return null
+  const observations = days.slice(1).map(day => ({ day, current: 0, after: 0 }))
+  for (const { fund, holding } of rows) {
+    const prices = fund.series.slice(-n - 1)
+    const add = additions.find(a => a.code === fund.code)?.amount ?? 0
+    if (fund.latest !== days[n] || prices.length !== n + 1 ||
+        prices.some((r, i) => r[0] !== days[i] || !(r[1] > 0))) return null
+    observations.forEach((sample, i) => {
+      const change = prices[i + 1][1] / prices[i][1] - 1
+      sample.current += change * holding.amount
+      sample.after += change * (holding.amount + add)
+    })
+  }
+  const cents = (x: number) => Math.round(x * 100) / 100
+  const summarize = (key: 'current' | 'after') => {
+    const worst = observations.slice().sort((a, b) => a[key] - b[key]).slice(0, 6)
+    return { day: worst[0].day, worst: cents(worst[0][key]), mean: cents(sum(worst.map(r => r[key])) / 6) }
+  }
+  return { end: days[n], current: summarize('current'), after: summarize('after') }
+}

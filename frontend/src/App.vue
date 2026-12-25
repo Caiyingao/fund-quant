@@ -219,6 +219,7 @@ function choose(code: string) {
     <div v-else-if="data && chosen" class="layout">
       <aside class="panel">
         <PulsePanel
+          :pulse="data.pulse" :cached-navs="data.cachedNavs"
           :rows="rows"
           :market="overview"
           :cash-pool="holdings?.cashPool ?? 0"

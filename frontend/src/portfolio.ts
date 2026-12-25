@@ -4,7 +4,7 @@ import type { EpisodeState, Fund, HoldingData, HoldingLot, PoolDraw } from './re
 export const TRACKING_START = '2026-12-23'
 const TOKEN_KEY = 'fundquant.Caiyingao.fund-quant.session'
 const CONTENTS = 'https://api.github.com/repos/Caiyingao/fund-quant/contents/backend/holdings.json'
-const FUND_CODES = ['024481', '020900', '017470', '007491', '016874']
+export const FUND_CODES = ['024481', '020900', '017470', '007491', '016874']
 const FEE30_CODES = new Set(['024481', '007491', '016874'])
 const ARM_RETURN_PCT = 10.0
 

@@ -34,6 +34,11 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
       - run: python -m pip install -r backend/requirements.txt
+      - uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/fund-nav
+          key: fund-nav-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fund-nav-v1-
       - name: Fetch confirmed NAVs and run xalpha
         run: python backend/report.py
       - uses: actions/setup-node@v7
@@ -56,23 +61,13 @@ jobs:
             ${{ runner.temp }}/fund-quant-research.json
           key: fund-review-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: fund-review-v1-
-      - name: Estimate with fresh quotes and reconcile previous snapshots
-        env:
-          SCHEDULE: ${{ github.event.schedule }}
-        run: python backend/intraday.py
-      - name: Check independent tail refresh without network
-        run: python backend/verify_tail.py
-      - name: Record first closing-session decisions and evaluate matured signals
-        run: node backend/audit.mjs --publish
-      - name: Check rate limits and stale estimate isolation offline
-        run: node backend/verify-refresh.mjs
       - name: Restore study and refresh on new confirmed NAVs outside trading hours
         env:
           SCHEDULE: ${{ github.event.schedule }}
         run: |
           study=frontend/src/research.json
           cache="$RUNNER_TEMP/fund-quant-research.json"
-          if test -s "$cache" && jq -e --slurpfile baked "$study" '.full.end > $baked[0].full.end and (.full.results|length)==9 and (.timing|length)==9 and (.validation.folds|length)>0 and .dca.end==.full.end and .dca.attribution.strategy!=null and .lossStudy.full.end==.full.end and .validation.recovery.full.end==.full.end and .twoYears.full.end==.full.end and (.twoYears.coverage|length)==5 and (.twoYears.full.results|length)==9' "$cache" > /dev/null; then
+          if test -s "$cache" && jq -e --slurpfile baked "$study" '.full.end > $baked[0].full.end and (.full.results|length)==9 and (.timing|length)==9 and (.validation.folds|length)>0 and .dca.end==.full.end and .dca.attribution.strategy!=null and .lossStudy.full.end==.full.end and .deposits.full.end==.full.end and .validation.recovery.full.end==.full.end and .twoYears.full.end==.full.end and (.twoYears.coverage|length)==5 and (.twoYears.full.results|length)==9' "$cache" > /dev/null; then
             cp "$cache" "$study"
           fi
           hour=$(TZ=Asia/Shanghai date +%H)
@@ -87,12 +82,36 @@ jobs:
             git show HEAD:frontend/src/research.json > "$study"
             node backend/verify-study.mjs
           fi
-          cp "$study" "$cache"
+      - name: Build UI before sampling, fall back only for an incompatible study
+        run: |
+          set -euo pipefail
+          study=frontend/src/research.json
+          if ! npm run build --prefix frontend; then
+            if git diff --quiet HEAD -- "$study"; then exit 1; fi
+            echo "::warning::New study failed to build. Rebuilding with the checked-in study."
+            git show HEAD:frontend/src/research.json > "$study"
+            node backend/verify-study.mjs
+            npm run build --prefix frontend
+          fi
+          cp "$study" "$RUNNER_TEMP/fund-quant-research.json"
+      - name: Estimate with fresh quotes and reconcile previous snapshots
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+        run: python backend/intraday.py
+      - name: Check independent tail refresh without network
+        run: python backend/verify_tail.py
+      - name: Record first closing-session decisions and evaluate matured signals
+        run: node backend/audit.mjs --publish
+      - name: Check rate limits and stale estimate isolation offline
+        run: node backend/verify-refresh.mjs
+      - name: Bind the research summary to the built UI
+        run: |
+          study=frontend/src/research.json
           jq --slurpfile s "$study" -c '
             .researchSummary = ($s[0] | {
               start: .dca.start, end: .dca.end, attribution: .dca.attribution.strategy,
               commonSpend: .dca.commonSpend, equalSpend: .dca.equalSpend,
-              loss: .lossStudy.full
+              loss: .lossStudy.full, deposits: .deposits.full
             })' frontend/public/report.json > "$RUNNER_TEMP/review-report.json"
           cp "$RUNNER_TEMP/review-report.json" frontend/public/report.json
       - name: Validate published holdings and prevent credential leaks
@@ -106,10 +125,13 @@ jobs:
             (.portfolio.funds | length == 5) and
             (all(.. | objects | keys[]; test("token|authorization|password|secret";"i") | not))' frontend/public/report.json
           ! grep -Eq 'github_pat_[A-Za-z0-9_]+|gh[pousr]_[A-Za-z0-9]+' frontend/public/report.json
-      - run: npm run build
-        working-directory: frontend
-      - name: Export compact reminder payload
-        run: jq -c '.pulse' frontend/dist/report.json > frontend/dist/pulse.json
+      - name: Finalize dashboard and reminder with the same verified report
+        run: |
+          cp frontend/public/report.json frontend/dist/report.json
+          jq -c '.pulse' frontend/dist/report.json > frontend/dist/pulse.json
+          jq -e '.pulse.base == .generated and (.pulse.funds | length) == 5 and
+            (.funds | map(.code)) == (.pulse.funds | map(.code)) and
+            all(.funds[]; .latest == .series[-1][0]) and (has("benchmarkNavs") | not)' frontend/dist/report.json
       - uses: actions/upload-pages-artifact@v5
         with:
           path: frontend/dist

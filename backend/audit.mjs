@@ -5,9 +5,9 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { dirname, join } from 'node:path'
 import assert from 'node:assert/strict'
-import { market, buildAllDecisions, parsePortfolio } from './engine.mjs'
+import { market, buildAllDecisions, parsePortfolio, validateReport } from './engine.mjs'
 import { codes } from './strategies.mjs'
-import { observe, referenceRisk } from '../frontend/src/portfolioRisk.ts'
+import { observe, referenceRisk, historicalStress } from '../frontend/src/portfolioRisk.ts'
 import { classify, defenseReview } from '../frontend/src/defense.ts'
 
 const site = 'https://caiyingao.github.io/fund-quant/report.json'
@@ -173,6 +173,7 @@ export function refreshTail(report, now, run = execFileSync, currentTime = Date.
 
 function remind() {
   const report = fetchJson(site)
+  validateReport(report)
   const source = refreshTail(report, Date.now())
   const file = fetchJson(holdings)
   assert(file.encoding === 'base64' && file.sha)
@@ -181,9 +182,10 @@ function remind() {
   const { rows, tail, clock } = evaluate(report, book, now)
   const risk = observe(report.funds, report.pulse.funds, rows.map(r => r.holding.amount))
   const defense = defenseReview(report.funds)
-  const referenceGroups = referenceRisk(report.ma500, rows,
-    rows.filter(r => r.verdict === 'buy').map(r => ({ code: r.fund.code, amount: r.allocation.suggestedAmount })))
-  const result = { source, referenceGroups, tailQuality: report.review?.quality,
+  const additions = rows.filter(r => r.verdict === 'buy').map(r => ({ code: r.fund.code, amount: r.allocation.suggestedAmount }))
+  const referenceGroups = referenceRisk(report.ma500, rows, additions)
+  const stress = historicalStress(rows, additions)
+  const result = { source, referenceGroups, stress, cachedNavs: report.cachedNavs ?? [], tailQuality: report.review?.quality,
     researchSummary: report.researchSummary, ma500: report.ma500, scorecard: report.review?.horizons, latestReview: report.review?.daily?.[0], beijing: stamp(now), session: clock.status, tail, generated: report.pulse.generated,
     cash: book.cashPool, observation: risk && { day: risk.day, regime: risk.regime,
       concentration: risk.concentration, downDays: risk.downDays, worstTogether: risk.worstTogether,
@@ -246,6 +248,7 @@ export function rememberEstimates(report, previous, now = Date.parse(report.puls
 function publish() {
   const path = new URL('../frontend/public/report.json', import.meta.url)
   const report = JSON.parse(readFileSync(path, 'utf8'))
+  validateReport(report)
   const cache = join(process.env.RUNNER_TEMP, 'fund-quant-review.json')
   const estimates = join(process.env.RUNNER_TEMP, 'fund-quant-estimates.json')
   let older
