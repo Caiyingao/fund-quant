@@ -1,3 +1,4 @@
+import { commonWindow } from './nav-window.mjs'
 // All state below belongs to hypothetical accounts. There is no broker or GitHub write path.
 import { appendFileSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
@@ -18,7 +19,8 @@ function sd(xs){
   const mean=avg(xs)
   return Math.sqrt(sum(xs.map(x=>(x-mean)**2))/(xs.length-1))
 }
-const { funds, portfolio } = report
+const { portfolio } = report
+const funds = commonWindow(report.funds)
 assert.deepEqual(funds.map(f=>f.code), codes)
 assert.deepEqual(Object.keys(portfolio.funds).sort(), [...codes].sort())
 const dates = funds[0].series.map(r=>r[0])
@@ -221,7 +223,7 @@ if(last!==day){
     // Stale plans cannot fill retroactively. Record gaps instead of creating signals.
     const stamp=process.env.GITHUB_ACTIONS && !process.argv[2]
       ? new Date(Date.now()+28800000).toISOString() : report.pulse.generated
-    const active=i===end && funds.every(f=>f.forDay+'T15:00'>stamp.slice(0,16))
+    const active=i===end && report.funds.every(f=>f.latest===day) && funds.every(f=>f.forDay+'T15:00'>stamp.slice(0,16))
     for(const s of league.accounts){
       if(s.forDay!==dates[i])s.orders=[]
       step(s,i,2,0,active)

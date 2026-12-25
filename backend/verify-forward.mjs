@@ -1,3 +1,4 @@
+import { syncFixture } from './nav-window.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { walkForward, health, executionReview } from '../frontend/src/forward.ts'
@@ -5,6 +6,7 @@ import { parsePortfolio } from './engine.mjs'
 import { reconcile } from './audit.mjs'
 
 const report = JSON.parse(readFileSync(new URL('../frontend/public/report.json', import.meta.url)))
+syncFixture(report)
 const { funds, portfolio, pulse } = report
 const run = walkForward(funds)
 assert(run && run.folds >= 1)

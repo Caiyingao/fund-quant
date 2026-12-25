@@ -1,3 +1,4 @@
+import { syncFixture } from './nav-window.mjs'
 // Stage E comprehensive verification:
 // 1. Task 13: Daily/Weekly/Monthly automated review, 4D attribution (data/valuation/timing/sizing + residual),
 //    traceability, pending-order exclusion from personal PnL, and zero extra push channels.
@@ -19,6 +20,7 @@ const report = JSON.parse(readFileSync(new URL('../frontend/public/report.json',
 // 1. Task 13: Automated 4D attribution & pending transaction exclusion from personal PnL
 {
   const rep = structuredClone(report)
+  syncFixture(rep)
   const asOf = rep.funds[0].latest
   const mat10Day = rep.funds[0].series.at(-11)[0]
   rep.codeCommit = 'd567ad5'
@@ -60,6 +62,15 @@ const report = JSON.parse(readFileSync(new URL('../frontend/public/report.json',
   ])
   const revPending = buildAutomatedReview(rep, bookWithPending)
   assert(revClean && revPending)
+  const partial = structuredClone(rep)
+  const advanced = partial.funds[0]
+  advanced.latest = advanced.forDay
+  advanced.series.push([advanced.latest, 99, 99, 99, null, null])
+  advanced.change = 999
+  const aligned = buildAutomatedReview(partial, bookClean)
+  assert.equal(aligned.daily.confirmedEquityYuan, revClean.daily.confirmedEquityYuan)
+  assert.equal(aligned.monthly.windowEnd, asOf)
+  assert.equal(aligned.monthly.equalWeightBenchmarkRet20dPct, revClean.monthly.equalWeightBenchmarkRet20dPct)
   // Unconfirmed pending order MUST NOT change personal confirmed equity or daily PnL!
   assert.equal(revPending.daily.pendingOrdersExcludedCount, 1)
   assert.equal(revPending.daily.confirmedEquityYuan, revClean.daily.confirmedEquityYuan)

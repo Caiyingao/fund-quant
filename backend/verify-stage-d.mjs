@@ -1,3 +1,4 @@
+import { commonWindow } from './nav-window.mjs'
 // Offline verification for Stage D:
 // Task 03 (5-state causal market regime prefix invariance & zero look-ahead),
 // Task 11 (9-factor registration, T+1 post-close timing isolation & fault isolation),
@@ -7,7 +8,7 @@ import { readFileSync } from 'node:fs'
 import { REGIME_ORDER, classifyRegime5Path, matchHistoricalAnalogues } from '../frontend/src/regime.ts'
 
 const report = JSON.parse(readFileSync(new URL('../frontend/public/report.json', import.meta.url), 'utf8'))
-const funds = report.funds
+const funds = commonWindow(report.funds)
 
 // 1. Task 03: Prefix causality test — modifying or truncating future closes MUST NEVER alter past regime states!
 const fullPath = classifyRegime5Path(funds, 5)

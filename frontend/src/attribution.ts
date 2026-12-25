@@ -121,10 +121,19 @@ export function buildAutomatedReview(
   verifiedBook?: HoldingsFile | null,
   candidateSummary?: { id: string; label: string; gain: number; drawdown: number; decision: string }[],
 ): AutomatedReviewBundle | null {
-  const funds = report.funds
-  if (!funds || funds.length !== 5 || funds[0].series.length < 22) return null
-
-  const asOf = funds[0].latest
+  if (report.funds?.length !== 5) return null
+  // During staggered publication, use the same confirmed close for all five funds.
+  const length = Math.min(...report.funds.map(f => f.series.length))
+  if (length < 22) return null
+  const calendar = report.funds[0].series.slice(0, length)
+  if (report.funds.some(f => calendar.some(([day], i) => f.series[i][0] !== day))) return null
+  const asOf = calendar.at(-1)![0]
+  const funds = report.funds.map(f => {
+    if (f.latest === asOf) return f
+    const series = f.series.slice(0, length)
+    const change = round2(100 * (series.at(-1)![1] / series.at(-2)![1] - 1))
+    return { ...f, latest: asOf, series, change }
+  })
   const snapshots: Snapshot[] = report.pulse?.funds ?? []
   const review: SignalReview | undefined = report.review
   const records: FrozenSnapshotRecord[] = review?.records ?? review?.recent ?? []

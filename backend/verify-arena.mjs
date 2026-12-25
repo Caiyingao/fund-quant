@@ -8,11 +8,12 @@ import assert from 'node:assert/strict'
 const source=JSON.parse(readFileSync(process.argv[2] || 'frontend/public/report.json'))
 const dir=mkdtempSync(join(tmpdir(),'contest-'))
 const file=join(dir,'report.json'), cache=join(dir,'fund-quant-arena.json')
-const run=(count,shock=false)=>{
+const run=(count,shock=false,partial=false)=>{
   const report=structuredClone(source)
   for(const f of report.funds){
-    f.forDay=f.series[count][0]
-    f.series=f.series.slice(0,count)
+    const length = partial && f === report.funds[0] ? count + 1 : count
+    f.forDay=f.series[length][0]
+    f.series=f.series.slice(0,length)
     f.latest=f.series.at(-1)[0]
     if(shock)f.series.at(-1)[1]*=1.2
   }
@@ -20,11 +21,15 @@ const run=(count,shock=false)=>{
   report.pulse.generated=report.pulse.day+'T22:30:00+08:00'
   writeFileSync(file,JSON.stringify(report))
   execFileSync(process.execPath,['backend/arena.mjs',file],{env:{...process.env,RUNNER_TEMP:dir,GITHUB_OUTPUT:''}})
+  const published = JSON.parse(readFileSync(file))
+  assert.deepEqual(published.funds,report.funds)
+  assert.equal(published.review.arena.day,report.funds[1].latest)
   return JSON.parse(readFileSync(cache))
 }
-const n=source.funds[0].series.length-5
+const n=Math.min(...source.funds.map(f=>f.series.length))-5
 const a=run(n)
 assert.deepEqual(a,run(n))
+assert.deepEqual(a,run(n,false,true))
 assert.deepEqual(a,run(n,true))
 const b=run(n+1,true)
 assert.deepEqual(b.log[0],a.log[0])

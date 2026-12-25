@@ -1,3 +1,4 @@
+import { syncFixture } from './nav-window.mjs'
 // Offline verification for Stage C:
 // Task 04 (5 allocators + 6 mandatory edge cases + never pad budget with unqualified funds),
 // Task 09 (6 stress scenarios + deduplicated shock invariant + VaR/CVaR tail sample count),
@@ -9,6 +10,7 @@ import { compareAllocators } from '../frontend/src/allocator.ts'
 import { computeFundDeduplicatedShock, runExtremeStressTest } from '../frontend/src/stress.ts'
 
 const report = JSON.parse(readFileSync(new URL('../frontend/public/report.json', import.meta.url), 'utf8'))
+syncFixture(report)
 const { funds, pulse, portfolio } = report
 const day = funds[0].forDay
 const stamp = t => `${day}T${t}:00+08:00`

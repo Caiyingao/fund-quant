@@ -1,3 +1,4 @@
+import { syncFixture } from './nav-window.mjs'
 // Offline fixtures only. Never use a GitHub token or issue network requests.
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
@@ -10,7 +11,6 @@ const { reportInterval } = await import('../frontend/src/report.ts')
 import { usePortfolio, retryTime } from '../frontend/src/portfolio.ts'
 
 const report = JSON.parse(readFileSync(new URL('../frontend/public/report.json', import.meta.url)))
-const { funds, pulse, portfolio } = report
 validateReport(structuredClone(report))
 for (const change of [
   d => { d.funds[0].code = d.pulse.funds[0].code = d.funds[1].code },
@@ -23,6 +23,8 @@ for (const change of [
   change(copy)
   assert.throws(() => validateReport(copy, report))
 }
+syncFixture(report)
+const { funds, pulse, portfolio } = report
 const positions = funds.map(f => ({ holding: { amount: 100 }, fund: { code: f.code, latest: '120',
   series: Array.from({ length: 121 }, (_, i) => [String(i).padStart(3, '0'), 0.9 ** Math.min(i, 6)]) } }))
 const stress = historicalStress(positions, [{ code: funds[0].code, amount: 100 }])

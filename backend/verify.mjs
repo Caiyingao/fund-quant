@@ -1,3 +1,4 @@
+import { syncFixture } from './nav-window.mjs'
 // Read the local report, exercise synthetic clocks in memory, never write research observations.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -8,6 +9,7 @@ import { allocation, brake } from './adaptive.mjs'
 import { classify, defensePath, defenseReview } from '../frontend/src/defense.ts'
 
 const report = JSON.parse(readFileSync(new URL('../frontend/public/report.json', import.meta.url)))
+syncFixture(report)
 const { funds, pulse } = report
 const day = funds[0].forDay
 const time = t => day + 'T' + t + ':00+08:00'
