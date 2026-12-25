@@ -4,6 +4,9 @@ import study from './minute-study.json'
 import { shortNames } from './conditions'
 import { pct } from './report'
 
+const { comparison, original } = study.diagnostics
+const hk = comparison.find(r => r.code === '016874')?.hk
+const trial = study.full.results.find(r => r.time === '14:45')!
 const periods = [study.full, study.early, study.late, study.flat]
 const selected = ref(0)
 const period = computed(() => periods[selected.value])
@@ -25,6 +28,25 @@ const fund = computed(() => study.funds.find(f => f.code === code.value)!)
       <p>保留 14:45 估算、14:50 提醒。更晚的估值通常更接近收盘，但模拟收益排名随起点和成本变化。</p>
     </div>
     <div class="inner">
+      <details open>
+        <summary>财通和广发 · 14:45 估值对照</summary>
+        <p>同一天对比正式净值，平均误差越小越好，单位为百分点。后 30% 按各自可比日切分。</p>
+        <table>
+          <thead><tr><th>基金</th><th>天数</th><th>原估值</th><th>新估值</th><th>后 30% 新估值</th></tr></thead>
+          <tbody>
+            <tr v-for="r in comparison" :key="r.code">
+              <th>{{ shortNames[r.code].slice(0, 2) }}</th><td>{{ r.full.count }}</td>
+              <td>{{ r.full.old.mae.toFixed(3) }}</td>
+              <td :class="{ best: r.full.current.mae < r.full.old.mae }">{{ r.full.current.mae.toFixed(3) }}</td>
+              <td>{{ r.late.current.mae.toFixed(3) }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p v-if="hk">广发有 {{ hk.count }} 天用到港股分时（{{ hk.start }} 至 {{ hk.end }}）。同一新模型补入港股后，误差从 {{ hk.mainland.mae.toFixed(3) }} 变为 {{ hk.current.mae.toFixed(3) }}。</p>
+        <p v-for="r in comparison" :key="r.code">{{ shortNames[r.code].slice(0, 2) }}最近 {{ r.recent.count }} 个可比日，平均误差 {{ r.recent.old.mae.toFixed(3) }} → {{ r.recent.current.mae.toFixed(3) }}，90% 分位误差 {{ r.recent.old.p90.toFixed(3) }} → {{ r.recent.current.p90.toFixed(3) }}。</p>
+        <p>新估值用于展示涨跌和盈亏。若直接用于买卖，五基全程模拟收益从 {{ pct(original.gain) }} 变为 {{ pct(trial.gain) }}，最大回撤从 {{ pct(original.drawdown) }} 变为 {{ pct(trial.drawdown) }}。实际建议沿用原模型。</p>
+      </details>
+      <h4>假如用新估值做决策</h4>
       <div class="tabs" aria-label="切换回测情景">
         <button v-for="(label,i) in ['全程', '前 70%', '后 30%', '平本起步']" :key="label"
           :aria-pressed="selected === i" @click="selected = i">{{ label }}</button>
@@ -67,7 +89,7 @@ const fund = computed(() => study.funds.find(f => f.code === code.value)!)
       </details>
       <details>
         <summary>数据来源和模拟假设</summary>
-        <p>{{ study.start }} 至 {{ study.end }} · 通达信 7 只 ETF 分时，腾讯日线核对昨收，新浪五分钟线抽查时点。BaoStock 提供 {{ study.diagnostics.stocks }} 只披露重仓股的 A 股五分钟线。缺港股分钟线，按已有权重检查覆盖。季报日期按披露期限估计。</p>
+        <p>{{ study.start }} 至 {{ study.end }} · 通达信 7 只 ETF 分时，腾讯日线核对昨收，新浪五分钟线抽查时点。BaoStock 提供 {{ study.diagnostics.stocks }} 只披露重仓股的 A 股五分钟线。广发部分日期另有 Yahoo Finance 港股五分钟线，按腾讯港股上一交易日收盘价计算涨跌。季报日期按披露期限估计。</p>
         <p>每只需要前 101 个连续净值，财通成立较晚。每次起始五只各 8,000 元市值，另有 10,000 元现金，各时段独立建账。信号只看此前净值和当时行情，按当日正式净值模拟成交，扣赎回费，卖出资金不再投入。低质量或缺行情不操作。</p>
         <p>这是历史回放，未计网络延迟、额度与提交失败。与真实尾盘记录分开，研究日期不会随普通刷新变化。</p>
       </details>

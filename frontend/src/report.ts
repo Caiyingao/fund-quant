@@ -148,9 +148,11 @@ export interface RiskLayers {
 
 export interface Snapshot {
   quoteModel?: QuoteModel
+  valuationModel?: QuoteModel & { diagnostics: { quality: string } }
+  valuation?: { move: number; asOf: string; expires: string }
   lastAdvice?: { at: string; verdict: 'hold' | 'buy' | 'sell' }
-  noonEstimate?: { day: string; move: number }
-  closeEstimate?: { day: string; move: number }
+  noonEstimate?: { day: string; move: number; adaptive?: boolean }
+  closeEstimate?: { day: string; move: number; adaptive?: boolean }
   lastEstimate?: { asOf: string; move: number; latest: string }
   sectorClose?: { symbol: string; move: number; at: string }
   risk?: RiskLayers

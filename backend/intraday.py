@@ -341,7 +341,60 @@ def _eval_ridge(y, x, is_active, lam):
     return beta, errors
 
 
-def fit(fund, prices, quarters, tail_errors):
+def _adaptive(rows, prices, quarters, y, etfs, fallback):
+    """At each forecast origin, refit on past returns of the basket already public then."""
+    panels = {}
+    errors = []
+    n = 40
+    weights = 0.5 ** (np.arange(n - 1, -1, -1) / 12)
+    for i in range(TRAIN_WINDOW, len(y) + 1):
+        q = next((q for q in quarters if q["disclosedAfter"] <= rows[i][0]), None)
+        holdings = q["holdings"] if q else []
+        total_weight = sum(v for _, v in holdings)
+        hk_weight = sum(v for s, v in holdings if s.startswith("hk"))
+        # HK-heavy baskets cannot be reconstructed consistently from A-share minutes.
+        if total_weight < 25 or hk_weight > .30 * total_weight:
+            if i == len(y):
+                return None
+            errors.append(fallback[i - TRAIN_WINDOW])
+            continue
+        key = q["periodEnd"]
+        if key not in panels:
+            w = np.array([v for _, v in holdings]) / 100
+            levels = np.array([[prices.get(s, {}).get(day, np.nan) for s, _ in holdings]
+                               for day, *_ in rows])
+            with np.errstate(divide='ignore', invalid='ignore'):
+                changes = (levels[1:] / levels[:-1] - 1) * 100
+            ok = np.isfinite(changes) & (np.abs(changes) <= 30)
+            coverage = ok @ w
+            basket = (np.where(ok, changes, 0) @ w) / np.maximum(coverage, 1e-8)
+            stocks = np.where(ok, changes, basket[:, None])
+            panels[key] = (np.column_stack((stocks, etfs)), coverage >= max(.25, w.sum() * .45), w)
+        x, valid, w = panels[key]
+        span = slice(i - n, i)
+        if valid[span].sum() < 25 or (i < len(y) and not valid[i]):
+            if i == len(y):
+                return None
+            errors.append(fallback[i - TRAIN_WINDOW])
+            continue
+        prior = np.r_[w, np.zeros(etfs.shape[1])]
+        penalty = np.diag(np.r_[np.full(len(w), 180.0),
+                               np.full(etfs.shape[1], 25)])
+        a = x[span]
+        at = a.T * (weights * valid[span])
+        b = prior + np.linalg.solve(at @ a + penalty, at @ (y[span] - a @ prior))
+        size = len(w)
+        b[:size] = np.clip(b[:size], prior[:size] * .1, prior[:size] * 2)
+        if i < len(y):
+            errors.append(abs(float(x[i] @ b - y[i])))
+    total = b[:size].sum()
+    # Keep the wire format and the disclosed total. Relative weights describe model exposure only.
+    blend = b[:size] / total * w.sum()
+    stocks = [(s, float(v*100)) for (s, _), v in zip(q["holdings"], blend)]
+    return np.r_[total, b[size:]], errors, stocks
+
+
+def fit(fund, prices, quarters, tail_errors, *, adaptive=True):
     """Point-in-time Top-10 + ETF hybrid regression with disclosure-date guard and conservative error band."""
     code = fund["code"]
     symbols = FACTORS.get(code, BASKET)
@@ -374,8 +427,18 @@ def fit(fund, prices, quarters, tail_errors):
     if latest_q:
         report_age_days = sum(1 for d in opendate if latest_q["periodEnd"] < d <= rows[-1][0])
 
-    # Point-in-time quarter selection for each day in the 100-day window (prevents look-ahead on quarter switches)
-    if is_active and latest_q and latest_valid_top10 and top10_weight_sum >= 25.0:
+    updated = (_adaptive(rows, prices, quarters, y, x_etf, errs_etf)
+               if adaptive and code in ("024481", "016874") and latest_q else None)
+    if updated:
+        chosen_beta, chosen_errors, latest_valid_top10 = updated
+        top10_weight_sum = round(sum(w for _, w in latest_valid_top10), 1)
+        use_hybrid = True
+        recent = float(np.mean(chosen_errors[-15:]))
+        prior = float(np.mean(chosen_errors[:25]))
+        if recent > max(.85, prior * 1.65):
+            style_drift = True
+            drift_note = f"近 15 日重仓拟合误差放大（{recent:.2f}% vs 前期 {prior:.2f}%），疑似季中调仓"
+    elif is_active and latest_q and latest_valid_top10 and top10_weight_sum >= 25.0:
         val_days = [rows[k][0] for k in range(TRAIN_WINDOW + 1, len(rows))]
         post_disclosure_val = sum(1 for d in val_days if d >= latest_q["disclosedAfter"])
         if post_disclosure_val < 20:
@@ -440,7 +503,10 @@ def fit(fund, prices, quarters, tail_errors):
         if use_hybrid and latest_q
         else ("7只ETF 指数衰减加权" if is_active else "单跟踪ETF 岭回归")
     )
+    if updated:
+        method = f"重仓股动态权重（{latest_q['periodEnd']} 季报）+ 7 只 ETF"
     return dict(
+        adaptive=bool(updated),
         symbols=symbols,
         top10=latest_valid_top10 if use_hybrid else [],
         top10WeightSum=top10_weight_sum,
@@ -600,6 +666,17 @@ def pack_model(fund, model, prices):
             "closes": {s: prices[s][fund["latest"]] for s in model["symbols"]}}
 
 
+def mark_valuation(item, fund, model, prices, ticks, now, session):
+    """A second quote for display only. Never replace the signal, its band or tail history."""
+    if not model:
+        return
+    mark, _ = assess(fund, model, prices, ticks, now, session)
+    if mark.get("closeEstimate"):
+        item["closeEstimate"] = {**mark["closeEstimate"], "adaptive": True}
+    elif mark.get("estMove") is not None and mark.get("quality") != "低":
+        item["valuation"] = dict(move=mark["estMove"], asOf=mark["asOf"], expires=mark["expires"])
+
+
 def local_tail(report, clock=lambda: datetime.now(TZ), fetch=quotes):
     """Read-only independent quote refresh. Never update the official frozen cohort."""
     now = clock()
@@ -614,26 +691,32 @@ def local_tail(report, clock=lambda: datetime.now(TZ), fetch=quotes):
         raise ValueError("报告版本不一致")
     previous = opendate[opendate.index(day) - 1]
     models, prices, symbols = {}, {}, set()
-    for fund, old in zip(funds, pulse["funds"]):
-        code = fund["code"]
-        model = old.get("quoteModel")
-        if (not model or fund["forDay"] != day or fund["latest"] != previous
-                or old["latest"] != previous or fund["series"][-1][0] != previous):
-            continue
-        etfs = FACTORS.get(code, BASKET)
-        stocks = model["top10"]
-        if (tuple(model["symbols"]) != etfs or len(stocks) > 10
-                or any(not re.fullmatch(r"(sh|sz|bj)\d{6}|hk\d{5}", s) or not 0 < w <= 100 for s, w in stocks)
-                or bool(stocks) != model["useHybrid"]
-                or len(model["beta"]) != len(etfs) + int(bool(stocks))
-                or not all(math.isfinite(x) for x in model["beta"])
-                or not all(0 < model["closes"][s] < 1e7 for s in etfs)):
-            raise ValueError("模型参数不完整")
-        for sym in etfs:
-            prices[sym] = {previous: model["closes"][sym]}
-        models[code] = {**model, "beta": np.asarray(model["beta"], dtype=float)}
-        symbols.update(etfs)
-        symbols.update(s for s, _ in stocks)
+    valuations = {}
+    for key, target in (("quoteModel", models), ("valuationModel", valuations)):
+        for fund, old in zip(funds, pulse["funds"]):
+            code = fund["code"]
+            model = old.get(key)
+            if (not model or fund["forDay"] != day or fund["latest"] != previous
+                    or old["latest"] != previous or fund["series"][-1][0] != previous):
+                continue
+            if key == "valuationModel" and (code not in ("024481", "016874") or code not in models
+                    or model.get("closes") != models[code]["closes"]):
+                continue
+            etfs = FACTORS.get(code, BASKET)
+            stocks = model["top10"]
+            if (tuple(model["symbols"]) != etfs or len(stocks) > 10
+                    or any(not re.fullmatch(r"(sh|sz|bj)\d{6}|hk\d{5}", s) or not 0 < w <= 100 for s, w in stocks)
+                    or bool(stocks) != model["useHybrid"]
+                    or len(model["beta"]) != len(etfs) + int(bool(stocks))
+                    or not all(math.isfinite(x) for x in model["beta"])
+                    or not all(0 < model["closes"][s] < 1e7 for s in etfs)):
+                raise ValueError("模型参数不完整")
+            if key == "quoteModel":
+                for sym in etfs:
+                    prices[sym] = {previous: model["closes"][sym]}
+            target[code] = {**model, "beta": np.asarray(model["beta"], dtype=float)}
+            symbols.update(etfs)
+            symbols.update(s for s, _ in stocks)
     if not symbols:
         raise ValueError("缺少与上一交易日对齐的模型")
     ticks = fetch(symbols)
@@ -644,6 +727,7 @@ def local_tail(report, clock=lambda: datetime.now(TZ), fetch=quotes):
     rows = []
     for fund, old in zip(funds, pulse["funds"]):
         item, _ = assess(fund, models.get(fund["code"]), prices, ticks, now, "尾盘")
+        mark_valuation(item, fund, valuations.get(fund["code"]), prices, ticks, now, "尾盘")
         for key in ("history", "tailMAE", "risk"):
             item[key] = old.get(key)
         for stock in (item["risk"] or {}).get("stocks", []):
@@ -683,12 +767,17 @@ def publish():
             indexes = dict(zip(INDEXES, pool.map(benchmark_history, INDEXES)))
         report["ma500"] = reference(last, indexes, report.pop("benchmarkNavs"))
 
-    models = {}
+    models, valuations = {}, {}
     for f in funds:
         code = f["code"]
         rev_prev = review(f, ledger.get(code, {}))
         tail_errs = [e["error"] for e in rev_prev["history"]]
-        models[code] = fit(f, prices, [] if code in FACTORS else quarters_map[code], tail_errs)
+        quarters = [] if code in FACTORS else quarters_map[code]
+        models[code] = fit(f, prices, quarters, tail_errs, adaptive=False)
+        if code in ("024481", "016874"):
+            candidate = fit(f, prices, quarters, [])
+            if candidate and candidate["adaptive"]:
+                valuations[code] = candidate
 
     now = datetime.now(TZ)
     if os.getenv("SCHEDULE") == "7,20 6 * * 1-5" and now.date().isoformat() in opendate:
@@ -706,6 +795,9 @@ def publish():
         item, move = assess(f, models[code], prices, ticks, now, session)
         if models[code] is not None:
             item["quoteModel"] = pack_model(f, models[code], prices)
+        if code in valuations:
+            item["valuationModel"] = pack_model(f, valuations[code], prices)
+            mark_valuation(item, f, valuations[code], prices, ticks, now, session)
         risk = risk_layers(code, f["series"], quarters_map, prices, volumes)
         if item.get("estMove") is not None:
             for stock in risk["stocks"]:

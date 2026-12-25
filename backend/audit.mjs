@@ -217,7 +217,7 @@ function remind() {
         label: r.verdictLabel, reason: r.reason, hint: r.plainHint, state: r.state, amount: h.amount,
         netReturnPct: h.netReturnPct, breakevenPct: h.breakevenPct, buy: r.allocation.suggestedAmount,
         priority: r.allocation.priority, sellShares: r.sellSharesNow, lots: [h.freeShares, h.fee05Shares, h.fee15Shares],
-        asOf: s.asOf, expires: s.expires, quality: s.quality, move: r.estMove, band: s.band,
+        asOf: s.asOf, expires: s.expires, quality: s.quality, valuation: s.valuation, move: r.estMove, band: s.band,
         k: s.bandMultiplier, tailMAE: s.tailMAE, samples: s.history.length,
         hot: s.risk?.sector?.crowding?.hot, risk: s.risk?.flags, drift: s.driftNote }
     }) }
@@ -245,7 +245,10 @@ export function rememberEstimates(report, previous, now = Date.parse(report.puls
       row.lastAdvice = prior
     }
     if (fund.forDay === pulse.day && row.latest === fund.latest) {
-      if (decision) row.lastEstimate = { asOf: row.asOf, move: row.estMove, latest: fund.latest }
+      if (decision?.snapshot.valuation) {
+        const { asOf, move } = decision.snapshot.valuation
+        row.lastEstimate = { asOf, move, latest: fund.latest }
+      } else if (decision) row.lastEstimate = { asOf: row.asOf, move: row.estMove, latest: fund.latest }
       else if (old?.latest === fund.latest && typeof old.asOf === 'string' &&
           old.asOf.startsWith(pulse.day) && Date.parse(old.asOf) <= now && Number.isFinite(old.move)) {
         row.lastEstimate = { asOf: old.asOf, move: old.move, latest: fund.latest }

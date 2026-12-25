@@ -114,7 +114,7 @@ jobs:
               start: .dca.start, end: .dca.end, attribution: .dca.attribution.strategy,
               commonSpend: .dca.commonSpend, equalSpend: .dca.equalSpend,
               loss: .lossStudy.full, deposits: .deposits.full,
-              minute: ($m[0] | {full, late, rolling})
+              minute: ($m[0] | {full, late, rolling, comparison: .diagnostics.comparison, original: .diagnostics.original})
             })' frontend/public/report.json > "$RUNNER_TEMP/review-report.json"
           cp "$RUNNER_TEMP/review-report.json" frontend/public/report.json
       - name: Validate published holdings and prevent credential leaks

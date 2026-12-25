@@ -38,9 +38,8 @@ function quotes(raw: string, start: number, end: number) {
   return ticks
 }
 
-function estimate(row: Snapshot, ticks: Map<string, Tick>, cutoff: number): Snapshot | null {
-  const model = row.quoteModel
-  if (!valid(model) || !(row.band && row.band > 0)) return null
+function price(model: QuoteModel | undefined, ticks: Map<string, Tick>, cutoff: number) {
+  if (!valid(model)) return null
   const factors: number[] = []
   const times: number[] = []
   for (const symbol of model.symbols) {
@@ -64,13 +63,22 @@ function estimate(row: Snapshot, ticks: Map<string, Tick>, cutoff: number): Snap
   const move = model.beta.reduce((acc, b, i) => acc + b * factors[i], 0)
   if (!Number.isFinite(move) || Math.abs(move) > 20) return null
   const oldest = Math.min(...times)
+  return { move: Number(move.toFixed(2)), asOf: stamp(oldest), expires: stamp(Math.min(cutoff, oldest + 600000)) }
+}
+
+function estimate(row: Snapshot, ticks: Map<string, Tick>, cutoff: number): Snapshot | null {
+  const base = price(row.quoteModel, ticks, cutoff)
+  if (!base || !(row.band && row.band > 0)) return null
+  const candidate = row.valuationModel
+  const valuation = candidate && ['中', '较高'].includes(candidate.diagnostics?.quality)
+    ? price(candidate, ticks, cutoff) ?? undefined : undefined
   const active = ['中', '较高'].includes(row.quality) && !(row.history.length >= 5 && (row.tailMAE ?? 0) > 1.5)
   const risk = row.risk && { ...row.risk, stocks: row.risk.stocks.map(stock => {
     const tick = ticks.get(stock.symbol)
     return { ...stock, live: tick ? { at: stamp(tick.time), move: tick.move } : undefined }
   }) }
-  return { ...row, risk, estMove: Number(move.toFixed(2)), asOf: stamp(oldest),
-    expires: stamp(Math.min(cutoff, oldest + 600000)), signal: active ? '估算有效' : '暂停',
+  return { ...row, risk, valuation, estMove: base.move, asOf: base.asOf,
+    expires: base.expires, signal: active ? '估算有效' : '暂停',
     tone: active ? 'hold' : 'pause', reason: active ? '浏览器按最新行情重算' : '估算质量低，暂停建议' }
 }
 
@@ -103,8 +111,8 @@ export function instantPulse(report: Report, raw: string, now: number): Pulse | 
     if (next && (!old.asOf || next.asOf! >= old.asOf)) {
       count++
       if (lunch || closed) {
-        const mark = { day, move: next.estMove! }
-        return { ...next, ...(closed ? { closeEstimate: mark } : { noonEstimate: mark }),
+        const mark = next.valuation ? { day, move: next.valuation.move, adaptive: true } : { day, move: next.estMove! }
+        return { ...next, valuation: undefined, ...(closed ? { closeEstimate: mark } : { noonEstimate: mark }),
           asOf: undefined, expires: undefined, estMove: null, tone: 'pause', signal: '暂停',
           reason: closed ? '收盘估算仅供参考' : '午间估算仅供参考' }
       }
@@ -112,9 +120,9 @@ export function instantPulse(report: Report, raw: string, now: number): Pulse | 
     }
     // Retain the last mark for display only. Never mix older quotes into a fresh decision.
     const risk = old.risk && { ...old.risk, stocks: old.risk.stocks.map(s => ({ ...s, live: undefined })) }
-    return { ...old, risk, asOf: undefined, expires: undefined, estMove: null, signal: '暂停', tone: 'pause',
+    return { ...old, risk, valuation: undefined, asOf: undefined, expires: undefined, estMove: null, signal: '暂停', tone: 'pause',
       reason: '当前行情不足，保留上次估算', lastEstimate: old.asOf && old.estMove != null
-        ? { asOf: old.asOf, move: old.estMove, latest: old.latest } : old.lastEstimate }
+        ? { asOf: old.valuation?.asOf ?? old.asOf, move: old.valuation?.move ?? old.estMove, latest: old.latest } : old.lastEstimate }
   })
   return count ? { day, base: report.generated, generated: stamp(now),
     session: closed ? '已收盘' : lunch ? '午休' : tail ? '尾盘' : '盘中',
@@ -129,10 +137,11 @@ export async function refreshPrices(report: Report): Promise<{ pulse?: Pulse; me
   if (now < nextRequest) return { message: '稍后再试，保留上次估算' }
   const symbols = new Set<string>()
   for (const row of report.pulse?.funds ?? []) {
-    const m = row.quoteModel
-    if (!valid(m)) continue
-    m.symbols.forEach(s => symbols.add(s))
-    m.top10.forEach(([s]) => symbols.add(s))
+    for (const m of [row.quoteModel, row.valuationModel]) {
+      if (!valid(m)) continue
+      m.symbols.forEach(s => symbols.add(s))
+      m.top10.forEach(([s]) => symbols.add(s))
+    }
   }
   if (!symbols.size) return { message: '模型尚未就绪' }
   nextRequest = now + 10000

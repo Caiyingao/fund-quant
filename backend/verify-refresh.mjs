@@ -43,6 +43,7 @@ Object.assign(pulse, { day, session: '盘中', generated: stamp('11:15') })
 for (const s of pulse.funds) {
   delete s.closeEstimate
   delete s.lastAdvice
+  delete s.valuation
   delete s.lastEstimate
   Object.assign(s, { asOf: stamp('11:15'), expires: stamp('11:25'), signal: '估算有效',
     tone: 'hold', quality: '中', band: 0.7, estMove: 1.23 })
@@ -51,6 +52,15 @@ const decide = (time, problem = '') => buildAllDecisions(funds, market(pulse, at
 const paused = rows => assert(rows.every(r => r.verdict === 'pending' && !r.isLiveDecision &&
   r.sellSharesNow === 0 && r.allocation.suggestedAmount === 0 && r.estDayProfit === null))
 assert(decide('11:16').every(r => r.isLiveDecision))
+const beforeMark = decide('11:16')[0]
+pulse.funds[0].valuation = { move: -8, asOf: stamp('11:14'), expires: stamp('11:24') }
+const marked = decide('11:16')[0]
+assert.equal(marked.changePct, -8)
+assert.equal(marked.estMove, 1.23)
+assert.equal(marked.verdict, beforeMark.verdict)
+assert.deepEqual(marked.allocation, beforeMark.allocation)
+assert.notEqual(decide('11:24')[0].changePct, -8)
+delete pulse.funds[0].valuation
 const restricted = decide('11:16', '持仓读取受限')
 paused(restricted)
 assert(restricted.every(r => r.changePct === 1.23 && r.plainHint.includes('受限')))

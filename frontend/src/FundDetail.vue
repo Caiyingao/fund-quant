@@ -224,7 +224,10 @@ const chartKeys = computed(() => {
         </div>
 
         <p v-if="row.dayView?.source === '收盘估算'" class="decision-detail">
-          今日预计盈亏 {{ signedMoney(row.dayView.profit) }}，预计市值 {{ money(row.dayView.amount) }}。按已确认份额和收盘行情估算，模型质量{{ snapshot?.quality }}，不作为交易信号。
+          今日预计盈亏 {{ signedMoney(row.dayView.profit) }}，预计市值 {{ money(row.dayView.amount) }}。按已确认份额和收盘行情估算，仅供参考。
+        </p>
+        <p v-if="snapshot?.valuation || snapshot?.closeEstimate?.adaptive || snapshot?.noonEstimate?.adaptive" class="decision-detail">
+          涨跌和盈亏按动态重仓权重估算。买卖建议沿用原模型<span v-if="row.estMove != null">（信号参考涨跌 {{ pct(row.estMove) }}）</span>。
         </p>
         <p class="decision-reason">{{ row.guide?.hint ?? row.plainHint }}</p>
         <p v-if="row.guide?.previous" class="decision-detail">{{ row.guide.previous }}（仅供复盘）</p>
@@ -240,7 +243,7 @@ const chartKeys = computed(() => {
           <summary>判断置信度 · {{ evidence.level }} · 相似走势 {{ evidence.count }} 段</summary>
           <p v-if="evidence.median !== null">截至 {{ fund.latest }}，相似走势后 10 个交易日的涨跌中位数为 {{ pct(evidence.median) }}，其中 {{ evidence.positive }} 段上涨。</p>
           <p v-else>没有找到已走完 10 个交易日的相似走势。</p>
-          <p v-if="evidence.errorCount">近 {{ evidence.errorCount }} 次尾盘估算平均偏差 {{ evidence.mae }} 个百分点，{{ evidence.outside }} 次超出误差带。</p>
+          <p v-if="evidence.errorCount">原买卖模型近 {{ evidence.errorCount }} 次尾盘估算平均偏差 {{ evidence.mae }} 个百分点，{{ evidence.outside }} 次超出误差带。</p>
           <p v-else>尚无可核对的尾盘估算。收盘拟合误差单独列在下方。</p>
           <p>按净值偏离 20 日线、两条均线的差距和近 5 日涨跌匹配。至少 5 段不重叠走势和 10 笔尾盘实测才评价误差。样本数量不能代表买卖成功率。</p>
         </details>
@@ -380,7 +383,7 @@ const chartKeys = computed(() => {
             <ChevronDown :size="16" />
           </summary>
           <div class="answer">
-            <p v-if="snapshot.tailMAE == null" class="lead">还没有可核对的尾盘记录，暂时无法判断 14:45 的估算有多准。</p>
+            <p v-if="snapshot.tailMAE == null" class="lead">买卖模型还没有可核对的尾盘记录。</p>
             <p v-else class="lead">最近 {{ snapshot.history.length }} 次尾盘估算与最终公布的涨跌幅，平均相差 <strong>{{ snapshot.tailMAE.toFixed(3) }} 个百分点</strong>。</p>
             <p v-if="snapshot.closeMAE != null">用过去 {{ snapshot.valDays ?? 40 }} 个交易日的<strong>收盘行情</strong>回算，涨跌幅平均相差 {{ snapshot.closeMAE.toFixed(3) }} 个百分点。这项结果只反映收盘时的表现。</p>
             <p v-if="snapshot.band != null">模型把估算涨跌幅分别调高、调低 <strong>{{ snapshot.band.toFixed(2) }} 个百分点</strong>。如果操作建议随之改变，页面就会提示「临界核对」。实际误差可能更大。</p>

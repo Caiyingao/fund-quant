@@ -408,7 +408,12 @@ export function market(pulse: Pulse | undefined, now: number, failed: boolean, b
       : !current ? (status === '尾盘' ? '等待今天的尾盘估算' : '等待本时段的新行情')
       : !accepted ? (row.quality === '低' ? '估算质量低，暂停建议' : row.signal === '暂停' ? row.reason : '行情字段不完整')
       : !timely ? (now >= end ? '估算已过期，等待更新' : '行情时间不匹配，暂停建议') : row.reason
-    return { ...row, timely, live, reference, reason }
+    const mark = row.valuation
+    const at = Date.parse(mark?.asOf ?? ''), until = Date.parse(mark?.expires ?? '')
+    const valuation = current && mark && Number.isFinite(mark.move) && Math.abs(mark.move) <= 20 &&
+      at >= sessionStart && at <= generated && generated - at <= 180000 && now < until &&
+      until - at <= 600000 ? mark : undefined
+    return { ...row, valuation, timely, live, reference, reason }
   }) ?? []
   const live = rows.filter(r => r.live)
   return { status, rows, live, day, current, bookStatus, hasActive: live.length > 0 }
@@ -678,7 +683,8 @@ export function decisionInputs(funds: Fund[], marketState: Market, portfolio: Ho
     const noon = marketState.status === '午休' && snapshot?.noonEstimate?.day === marketState.day &&
       fund.forDay === marketState.day && snapshot.latest === fund.latest && Number.isFinite(snapshot.noonEstimate.move) &&
       Math.abs(snapshot.noonEstimate.move) <= 20 ? snapshot.noonEstimate : undefined
-    const estimatedMove = closing?.move ?? noon?.move ?? (snapshot?.live ? reference?.move : undefined)
+    const valuation = fund.forDay === marketState.day && snapshot?.latest === fund.latest ? snapshot.valuation : undefined
+    const estimatedMove = closing?.move ?? noon?.move ?? valuation?.move ?? (snapshot?.live ? reference?.move : undefined)
     let dayView: DecisionRow['dayView']
     if (holding.shares > 0 && formal && fund.series.length >= 2) {
       const previous = fund.series.at(-2)![1]
@@ -735,9 +741,9 @@ export function decisionInputs(funds: Fund[], marketState: Market, portfolio: Ho
       estMove,
       estDayProfit,
       dayView,
-      changeLabel: closing ? '今日收盘估算' : noon ? '午间估算' : reference ? (snapshot?.live ? '估算 ' : '上次估算 ') + reference.asOf.slice(11, 16)
+      changeLabel: formal ? '今日净值' : valuation ? '估算 ' + valuation.asOf.slice(11, 16) : closing ? '今日收盘估算' : noon ? '午间估算' : reference ? (snapshot?.live ? '估算 ' : '上次估算 ') + reference.asOf.slice(11, 16)
         : (fund.latest === marketState.day ? '今日净值' : fund.latest.slice(5).replace('-', '/') + ' 净值'),
-      changePct: closing?.move ?? noon?.move ?? reference?.move ?? fund.change,
+      changePct: formal ? fund.change : estimatedMove ?? reference?.move ?? fund.change,
       confirmedAdvice,
       triggerSummary,
       ma20Hint,

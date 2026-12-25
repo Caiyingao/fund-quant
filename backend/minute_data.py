@@ -57,6 +57,7 @@ def fetch(snapshot, folder):
         api.disconnect()
 
 
+HK_STOCKS = ("hk01888", "hk06869")
 TIMES = ["14:00", "14:30", "14:40", "14:45", "14:50", "14:55"]
 
 
@@ -142,13 +143,83 @@ def fetch_stocks(snapshot, folder):
         bs.logout()
 
 
+def hk_quotes(folder, sym):
+    from datetime import datetime, timedelta
+    from report import TZ
+
+    def closes(minutes):
+        raw = json.loads((folder / f"{sym}-yh{'' if minutes == 5 else minutes}.json").read_text())
+        chart = raw["chart"]["result"][0]
+        meta = chart["meta"]
+        if (meta["symbol"] != f"{int(sym[2:]):04}.HK" or meta["dataGranularity"] != f"{minutes}m"
+                or meta["exchangeTimezoneName"] != "Asia/Hong_Kong" or meta["currency"] != "HKD"):
+            raise ValueError(f"{sym} 港股分钟元数据异常")
+        quote = chart["indicators"]["quote"][0]
+        result = {}
+        for stamp, price, volume in zip(chart["timestamp"], quote["close"], quote["volume"], strict=True):
+            # Yahoo timestamps identify the start. A 14:45-labelled bar is not yet known at 14:45.
+            start = datetime.fromtimestamp(stamp, TZ)
+            end = start + timedelta(minutes=minutes)
+            at = end.strftime("%H:%M")
+            if at in TIMES and not start.second and price and price > 0 and volume and volume > 0:
+                result[(end.date().isoformat(), at)] = price
+        return result
+
+    daily = json.loads((folder / f"{sym}-qq.json").read_text())["data"][sym]["day"]
+    prior = {b[0]: float(a[2]) for a, b in zip(daily, daily[1:])}
+    five, fifteen = closes(5), closes(15)
+    checked = [key for key in five.keys() & fifteen.keys() if key[1] == "14:45"]
+    if not checked or any(abs(five[k]/fifteen[k]-1) > .001 for k in checked):
+        raise ValueError(f"{sym} 14:45 五分钟与十五分钟线核对失败")
+    moves = {}
+    for (day, at), price in five.items():
+        base = prior.get(day)
+        if base and 0.7 <= price/base <= 1.3:
+            moves.setdefault(day, {})[at] = (price/base - 1)*100
+    return moves, len(checked)
+
+
+def fetch_hk(folder):
+    import requests
+    if folder.resolve().is_relative_to(ROOT):
+        raise ValueError("请将原始分钟数据存放在仓库外")
+    folder.mkdir(parents=True, exist_ok=True)
+    for sym in HK_STOCKS:
+        chart = f"https://query1.finance.yahoo.com/v8/finance/chart/{int(sym[2:]):04}.HK"
+        for suffix, url, params in [
+            ("yh", chart, dict(interval="5m", range="60d")),
+            ("yh15", chart, dict(interval="15m", range="60d")),
+            ("qq", "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get", {"param": f"{sym},day,,,600,"}),
+        ]:
+            response = requests.get(url, params=params, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+            response.raise_for_status()
+            response.json()
+            (folder / f"{sym}-{suffix}.json").write_bytes(response.content)
+            time.sleep(.5)
+        save_hk(folder, sym)
+
+
+def save_hk(folder, sym):
+    moves, checked = hk_quotes(folder, sym)
+    path = folder / f"{sym}-archive.json"
+    archive = json.loads(path.read_text()) if path.exists() else {}
+    for day, values in moves.items():
+        archive.setdefault(day, {}).update(values)
+    path.write_text(json.dumps(archive, allow_nan=False))
+    print(sym, "14:45 核对", checked, "累计交易日", len(archive))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("snapshot", type=Path)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--stocks", action="store_true")
     parser.add_argument("--references", action="store_true")
+    parser.add_argument("--hong-kong", action="store_true")
     args = parser.parse_args()
+    if args.hong_kong:
+        fetch_hk(args.folder)
+        raise SystemExit(0)
     if args.references:
         references(args.folder)
         raise SystemExit(0)

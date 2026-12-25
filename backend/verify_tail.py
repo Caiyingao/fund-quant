@@ -23,18 +23,24 @@ for fund, row in zip(report["funds"], report["pulse"]["funds"]):
     size = len(symbols) + int(hybrid)
     model = dict(symbols=symbols, top10=[("sz300408", 30)] if hybrid else [], top10WeightSum=30,
                  useHybrid=hybrid, beta=np.ones(size) / size, diagnostics=dict(quality="中", band=0.8))
+    row.pop("valuationModel", None)
     row["quoteModel"] = json.loads(json.dumps(pack_model(fund, model, prices)))
     expected.append(assess(fund, model, prices, ticks, now, "尾盘")[0]["estMove"])
 
 def run(source, quotes):
     return local_tail(deepcopy(source), lambda: now, lambda symbols: quotes)
 
+mark = deepcopy(report["pulse"]["funds"][0]["quoteModel"])
+mark["beta"] = [1.0] + [0.0] * len(BASKET)
+report["pulse"]["funds"][0]["valuationModel"] = mark
 actual = run(report, ticks)
+assert actual["funds"][0]["valuation"]["move"] == 1.0
+assert actual["funds"][0]["estMove"] != 1.0
 assert [r["code"] for r in actual["funds"]] == list(FUNDS)
 assert [r["estMove"] for r in actual["funds"]] == expected
 assert all(r["signal"] == "估算有效" for r in actual["funds"])
 stale = {s: (now - timedelta(minutes=4), *t[1:]) for s, t in ticks.items()}
-assert all(r["signal"] == "暂停" for r in run(report, stale)["funds"])
+assert all(r["signal"] == "暂停" and "valuation" not in r for r in run(report, stale)["funds"])
 report["funds"][0]["forDay"] = previous
 assert run(report, ticks)["funds"][0]["signal"] == "暂停"
 moments = iter([now, now + timedelta(minutes=10)])

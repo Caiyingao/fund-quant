@@ -11,6 +11,19 @@ const { diagnostics, rolling, full, flat, early, late } = study
 const times = ['14:00', '14:30', '14:40', '14:45', '14:50', '14:55']
 assert(diagnostics.etfDays >= study.days * 0.95 && study.days > 440)
 assert(diagnostics.closes >= diagnostics.etfDays*7 && diagnostics.maxCloseError <= 0.5)
+assert.equal(diagnostics.original.time, '14:45')
+assert.deepEqual(diagnostics.comparison.map(r => r.code), ['024481', '016874'])
+for (const r of diagnostics.comparison) {
+  const f = study.funds.find(f => f.code === r.code)
+  assert(r.full.count <= f.count && r.late.count === Math.ceil(r.full.count * .3))
+  assert(r.recent.count === 20 && r.recent.end === r.full.end)
+  for (const span of [r.full, r.late, r.recent, r.hk].filter(Boolean)) {
+    assert(span.count > 0 && span.start >= r.full.start && span.end <= r.full.end)
+    for (const m of [span.old, span.mainland, span.current]) assert(m.mae >= 0 && m.p90 >= 0)
+  }
+  if (r.full.count === f.count) assert.equal(r.full.current.mae, f.results.find(x => x.time === '14:45').mae)
+}
+assert(diagnostics.comparison[1].hk.count <= diagnostics.comparison[1].full.count)
 const [before, exact, after] = diagnostics.offsetErrors
 assert(diagnostics.checked >= 500 && exact < before && exact < after)
 assert.deepEqual(study.funds.map(f => f.code), codes)
@@ -50,6 +63,13 @@ function tick(s, t, price, prev = 1) {
   return 'v_' + s + '="' + fields.join('~') + '";'
 }
 const raw = tick('sh515880', '1449', 1.02) + tick('sz300408', '1449', 1.04)
+const twin = structuredClone(report)
+twin.pulse.funds[0].valuationModel = { ...report.pulse.funds[0].quoteModel, beta: [1, 0], diagnostics: { quality: '中' } }
+const priced = instantPulse(twin, raw, at('14:50')).funds[0]
+assert.equal(priced.valuation.move, 4)
+assert.equal(priced.estMove, 3.5)
+twin.pulse.funds[0].valuationModel.diagnostics.quality = '低'
+assert.equal(instantPulse(twin, raw, at('14:50')).funds[0].valuation, undefined)
 const pulse = instantPulse(report, raw, at('14:50'))
 assert.deepEqual(pulse.funds.map(r => r.estMove), [3.5, 1, 1, 1, 1])
 assert.equal(market(pulse, at('14:50'), false).live.length, 5)
