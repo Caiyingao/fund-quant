@@ -171,13 +171,31 @@ export function refreshTail(report, now, run = execFileSync, currentTime = Date.
   }
 }
 
+// A public remote commit pins the book even when the Contents API is rate limited.
+// Never use uncommitted edits, a stale local branch or the deployment's older copy.
+export function verifiedBook(run = execFileSync, read = fetchJson) {
+  const options = { cwd: dirname(fileURLToPath(import.meta.url)), timeout: 6500, encoding: 'utf8',
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' }, stdio: ['ignore', 'pipe', 'pipe'] }
+  let contents
+  try {
+    const ref = run('git', ['-c', 'credential.helper=', 'ls-remote', '--exit-code',
+      'https://github.com/Caiyingao/fund-quant.git', 'refs/heads/main'], options).trim()
+    const match = /^([0-9a-f]{40})\s+refs\/heads\/main$/.exec(ref)
+    if (match) contents = run('git', ['--no-replace-objects', 'show', match[1] + ':backend/holdings.json'], options)
+  } catch {
+    // A recent edit on another device may not exist in the local repository yet.
+  }
+  if (contents) return { book: JSON.parse(contents), bookSource: 'GitHub main · Git' }
+  const file = read(holdings)
+  assert(file.encoding === 'base64' && file.sha)
+  return { book: JSON.parse(Buffer.from(file.content, 'base64').toString('utf8')), bookSource: 'GitHub main · API' }
+}
+
 function remind() {
   const report = fetchJson(site)
   validateReport(report)
   const source = refreshTail(report, Date.now())
-  const file = fetchJson(holdings)
-  assert(file.encoding === 'base64' && file.sha)
-  const book = JSON.parse(Buffer.from(file.content, 'base64').toString('utf8'))
+  const { book, bookSource } = verifiedBook()
   const now = Date.now()
   const { rows, tail, clock } = evaluate(report, book, now)
   const risk = observe(report.funds, report.pulse.funds, rows.map(r => r.holding.amount))
@@ -185,7 +203,7 @@ function remind() {
   const additions = rows.filter(r => r.verdict === 'buy').map(r => ({ code: r.fund.code, amount: r.allocation.suggestedAmount }))
   const referenceGroups = referenceRisk(report.ma500, rows, additions)
   const stress = historicalStress(rows, additions)
-  const result = { source, referenceGroups, stress, cachedNavs: report.cachedNavs ?? [], tailQuality: report.review?.quality,
+  const result = { source, bookSource, referenceGroups, stress, cachedNavs: report.cachedNavs ?? [], tailQuality: report.review?.quality,
     researchSummary: report.researchSummary, ma500: report.ma500, scorecard: report.review?.horizons, latestReview: report.review?.daily?.[0], beijing: stamp(now), session: clock.status, tail, generated: report.pulse.generated,
     cash: book.cashPool, observation: risk && { day: risk.day, regime: risk.regime,
       concentration: risk.concentration, downDays: risk.downDays, worstTogether: risk.worstTogether,

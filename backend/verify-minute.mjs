@@ -1,6 +1,7 @@
 // Offline regression fixtures. Never write a live snapshot to the audit ledger.
 import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
+import { verifiedBook } from './audit.mjs'
 import { market } from './engine.mjs'
 import { codes } from './strategies.mjs'
 import { instantPulse, refreshPrices } from '../frontend/src/instant.ts'
@@ -87,3 +88,17 @@ try {
   Date.now = savedNow
 }
 console.log('Verified browser valuation, stale/future quote isolation, breaks, close and rate limits')
+
+const sha = 'a'.repeat(40)
+const git = (_, args) => {
+  if (args.includes('ls-remote')) return sha + '\trefs/heads/main\n'
+  assert.equal(args.at(-1), sha + ':backend/holdings.json')
+  return '{"origin":"commit"}'
+}
+const missing = () => { throw Error('unavailable') }
+const readApi = () => ({ sha, encoding: 'base64', content: Buffer.from('{"origin":"api"}').toString('base64') })
+assert.equal(verifiedBook(git, missing).book.origin, 'commit')
+assert.equal(verifiedBook(missing, readApi).book.origin, 'api')
+assert.equal(verifiedBook(() => 'invalid', readApi).book.origin, 'api')
+assert.throws(() => verifiedBook(missing, missing))
+console.log('Verified main commit pin, Contents fallback and refusal of unverifiable books')
