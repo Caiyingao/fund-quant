@@ -90,9 +90,11 @@ console.log('Verified Task 13: Daily/Weekly/Monthly review, 4D attribution + res
   baseRep.portfolio.cashPool = 2000
 
   for (const [idx, f] of baseRep.funds.entries()) {
+    f.series = f.series.filter(r => r[0] < prev)
+    const lastRow = f.series.at(-1)
+    f.series.push([prev, lastRow[1], lastRow[2], lastRow[3], lastRow[4] ?? null, lastRow[5] ?? null])
     f.latest = prev
     f.forDay = day
-    f.series.at(-1)[0] = prev
     const snap = baseRep.pulse.funds[idx]
     snap.latest = prev
     snap.quality = '中'

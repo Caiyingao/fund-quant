@@ -87,6 +87,7 @@ const synthHistory = [
 // Ensure dates >= 2026-12-24 test window
 const testFunds = structuredClone(report.funds)
 testFunds.forEach(f => {
+  f.series = f.series.filter(r => r[0] < '2026-12-24')
   f.series.push(['2026-12-24', f.series.at(-1)[1] * 1.01, f.series.at(-1)[2], f.series.at(-1)[3], null, null])
   f.series.push(['2026-12-25', f.series.at(-1)[1] * 0.99, f.series.at(-1)[2], f.series.at(-1)[3], null, null])
   f.series.push(['2026-12-28', f.series.at(-1)[1] * 1.005, f.series.at(-1)[2], f.series.at(-1)[3], null, null])
