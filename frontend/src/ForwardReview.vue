@@ -5,6 +5,7 @@ import { shortNames } from './conditions'
 import { pct, type Fund, type SignalReview } from './report'
 
 const props = defineProps<{ funds: Fund[]; review?: SignalReview }>()
+const quality = computed(() => props.review?.quality)
 const reviewPath = computed(() => defenseReview(props.funds))
 const state = computed(() => reviewPath.value?.now)
 const phases = { 20: '防守', 50: '观察', 80: '恢复' }
@@ -34,6 +35,13 @@ const show = (x: number | null) => x === null ? '—' : pct(x)
       </details>
     </template>
     <div class="top audit"><h3>每日决策成绩单</h3><span>已记录 {{ review?.days ?? 0 }} 日</span></div>
+    <div v-if="quality?.sessions" class="quality">
+      <b>14:50 前五只估算齐全 {{ quality.byCutoff }} / {{ quality.sessions }} 天</b>
+      <p>截至 {{ quality.end }} 的最近 {{ quality.sessions }} 个共同净值日，首次尾盘估算齐全 {{ quality.complete }} 天，缺 {{ quality.missing }} 笔。按报告生成时间统计，网页发布可能更晚。</p>
+      <p v-if="quality.count">核对 {{ quality.count }} 笔 · 平均绝对误差 {{ quality.mae }} 个百分点，平均偏差（估算减实际）{{ quality.bias }} 个百分点，超误差带 {{ quality.outside }} 笔。</p>
+      <p v-if="quality.complete < 20">尚未积累 20 个完整交易日，误差分布仅供观察。</p>
+      <p v-else>90% 的绝对误差不超过 {{ quality.p90 }} 个百分点。</p>
+    </div>
     <p>最近 20 个交易日的首次尾盘快照。缺失日单列，本机临时补算不写入云端。</p>
     <details v-for="d in review?.daily" :key="d.day">
       <summary>{{ d.day }} · {{ d.at ? d.at + ' 记录 ' + d.valid + '/5 只有效' : '未留存快照' }}</summary>
@@ -76,6 +84,7 @@ const show = (x: number | null) => x === null ? '—' : pct(x)
 </template>
 
 <style scoped>
+.quality { padding: 10px; margin: 8px 0; background: var(--paper); border-radius: 8px; }
 .follow { padding: 16px; font-size: 13px; }
 .top, .phases { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
 .top span, p { color: var(--soft); font-size: 12px; }

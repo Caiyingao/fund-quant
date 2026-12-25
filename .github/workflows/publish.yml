@@ -72,7 +72,7 @@ jobs:
         run: |
           study=frontend/src/research.json
           cache="$RUNNER_TEMP/fund-quant-research.json"
-          if test -s "$cache" && jq -e --slurpfile baked "$study" '.full.end > $baked[0].full.end and (.full.results|length)==9 and (.timing|length)==9 and (.validation.folds|length)>0 and .dca.end==.full.end and .validation.recovery.full.end==.full.end and .twoYears.full.end==.full.end and (.twoYears.coverage|length)==5 and (.twoYears.full.results|length)==9' "$cache" > /dev/null; then
+          if test -s "$cache" && jq -e --slurpfile baked "$study" '.full.end > $baked[0].full.end and (.full.results|length)==9 and (.timing|length)==9 and (.validation.folds|length)>0 and .dca.end==.full.end and .dca.attribution.strategy!=null and .lossStudy.full.end==.full.end and .validation.recovery.full.end==.full.end and .twoYears.full.end==.full.end and (.twoYears.coverage|length)==5 and (.twoYears.full.results|length)==9' "$cache" > /dev/null; then
             cp "$cache" "$study"
           fi
           hour=$(TZ=Asia/Shanghai date +%H)
@@ -88,6 +88,13 @@ jobs:
             node backend/verify-study.mjs
           fi
           cp "$study" "$cache"
+          jq --slurpfile s "$study" -c '
+            .researchSummary = ($s[0] | {
+              start: .dca.start, end: .dca.end, attribution: .dca.attribution.strategy,
+              commonSpend: .dca.commonSpend, equalSpend: .dca.equalSpend,
+              loss: .lossStudy.full
+            })' frontend/public/report.json > "$RUNNER_TEMP/review-report.json"
+          cp "$RUNNER_TEMP/review-report.json" frontend/public/report.json
       - name: Validate published holdings and prevent credential leaks
         run: |
           test -z "$(find frontend/public -type f ! -name report.json ! -name favicon.ico -print -quit)"

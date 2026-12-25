@@ -21,8 +21,9 @@ const strategies = [
   ['分批防守', '组合同步回撤时逐步降低仓位，企稳后分两级恢复。仅模拟，不代替首页建议。'],
   ['动态风控', '上行时更看重涨幅，走弱时更看重低波动。账户回撤触发分级减仓，反弹持续后逐步恢复。只模拟。'],
 ]
-// The first release has no post-cutoff NAV yet. Later dated builds include this interval.
-const forward = study.forward as typeof study.full | null
+// A single post-cutoff return has no sample variance. Only read the metrics shown here.
+type ForwardPeriod = { end: string; results: { mode: string; gain: number; drawdown: number }[] }
+const forward: ForwardPeriod | null = study.forward
 const selected = shallowRef<keyof typeof cases>('full')
 const spans = { full: '两年全程', early: '前一年', late: '后一年' }
 const longView = shallowRef(true)

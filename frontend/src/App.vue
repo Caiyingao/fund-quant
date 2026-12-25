@@ -224,7 +224,7 @@ function choose(code: string) {
           :cash-pool="holdings?.cashPool ?? 0"
           @edit="setPage('holdings')"
         />
-        <BudgetPlanner v-if="holdings" :key="overview.day" :market="overview"
+        <BudgetPlanner v-if="holdings" :ma500="data.ma500" :key="overview.day" :market="overview"
           :rows="rows" :portfolio="holdings" @select="choose" />
         <button class="study-link" @click="setPage('research')">
           <b>组合研究</b>

@@ -90,3 +90,35 @@ for (const period of [dca, ...dca.blocks]) {
   }
 }
 console.log('Verified six MA500 comparisons and equal starting capital')
+
+const loss = study.lossStudy
+assert.equal(loss.full.start, '2023-07-03')
+assert.equal(loss.full.end, full.end)
+assert.equal(loss.joins.filter(r => r.day === loss.full.start).length, 3)
+assert.deepEqual(loss.joins.map(r => r.code), codes)
+assert.equal(loss.blocks.length, Math.floor(loss.full.sessions / 120))
+loss.blocks.forEach((b, i) => {
+  assert.equal(b.start, i ? loss.blocks[i-1].end : loss.full.start)
+  assert.equal(b.sessions, 120)
+})
+for (const p of [loss.full, loss.underwater, loss.stress, ...loss.blocks]) {
+  assert(p.start < p.end && p.end <= full.end)
+  assert.equal(p.base.cuts, 0)
+  assert(p.trim.rebound <= p.trim.mature && p.trim.mature <= p.trim.cuts)
+  for (const r of [p.base, p.trim, p.hold]) {
+    assert(Number.isFinite(r.gain) && r.drawdown <= 0 && r.drawdown >= -100)
+    assert(r.longest <= p.sessions && r.exposure >= 0 && r.exposure <= 100 && r.fees >= 0)
+  }
+  if (!p.trim.cuts) assert.deepEqual(p.trim, p.base)
+}
+for (const p of [dca, ...dca.blocks]) {
+  assert.equal(p.commonSpend, Math.min(p.results[1].spent, p.results[2].spent))
+  assert(p.commonSpend ? Number.isFinite(p.equalSpend) : p.equalSpend === null)
+  for (const [a, i] of [[p.attribution.dca, 1], [p.attribution.strategy, 4]]) {
+    assert(Math.abs(p.results[i+1].value - p.results[i].value - a.delta) < 0.001)
+    assert(Math.abs(a.delta - a.size - a.mix - a.other) < 0.001)
+    assert(a.unmatched <= p.sessions)
+    if (i === 1) assert(Math.abs(a.other) < 2)
+  }
+}
+console.log('Verified extended NAV-only loss controls, independent periods and matched-capital decomposition')

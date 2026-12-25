@@ -36,6 +36,33 @@ def anniversary(end, years):
         return day.replace(year=day.year - years, day=28).isoformat()
 
 
+def long_history(nav, end):
+    """NAV-only replay. Use fixed dates after the initial gaps, independent of future performance."""
+    start = "2023-07-03"
+    days = [day for day in opendate if start <= day <= end]
+    paths = {}
+    for code, (_, full) in nav.items():
+        # Earliest continuous trading NAVs after formation. Never interpolate the launch gaps.
+        lower = {"024481": "2025-11-06", "020900": "2024-04-17"}.get(code, "2023-01-20")
+        calendar = [day for day in opendate if lower <= day <= end]
+        prices = {row[0]: row for row in full}
+        if any(d not in prices or not math.isfinite(prices[d][2]) or prices[d][2] <= 0 for d in calendar):
+            raise ValueError(f"{code} 扩展样本出现交易日净值缺口")
+        rows = [prices[d] for d in calendar]
+        eligible = max(start, FIRST if code == "024481" else calendar[79])
+        series, history, vols = [], [], []
+        for j, row in enumerate(rows):
+            if j < 59:
+                continue
+            series.append([row[0], row[2], *[round(math.fsum(r[2] for r in rows[j+1-n:j+1]) / n, 6)
+                                              for n in (20, 60)]])
+            history.append(dict(episodeId=compute_episode_state(series)[0],
+                                volatility=compute_volatility(rows[:j+1], vols)))
+        paths[code] = dict(series=series, history=history, eligible=eligible,
+                           prior=[[row[0], row[2]] for row in rows[39:59]])
+    return dict(paths=paths, dates=days)
+
+
 def replay_input(nav, quarters, prices, volumes, indexes):
     if set(nav) != set(FUNDS):
         raise ValueError("回测仅允许原五只基金")
@@ -89,7 +116,7 @@ def replay_input(nav, quarters, prices, volumes, indexes):
         if snapshot and len(snapshot["matches"]) == len(FUNDS):
             multipliers[day] = {code: x["multiple"] for code, x in snapshot["matches"].items()}
     return dict(paths=paths, dates=window[warmup:], start=calendar[0],
-                middle=anniversary(end, 1), multipliers=multipliers, multi=multi)
+                middle=anniversary(end, 1), multipliers=multipliers, multi=multi, extendedNav=long_history(nav, end))
 
 
 if __name__ == "__main__":

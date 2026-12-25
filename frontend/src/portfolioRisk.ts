@@ -1,4 +1,4 @@
-import type { Fund, Snapshot } from './report'
+import type { Fund, Snapshot, Ma500 } from './report'
 
 type Slice = Pick<Fund, 'code' | 'series'>
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0)
@@ -78,4 +78,35 @@ function concentration(funds: Fund[], risks: (Snapshot['risk'])[], weights: numb
   const sharedWeight = sum(shared.map(x => x.weight))
   return { covered, quarters: [...quarters], sharedWeight, top: shared.slice(0, 5),
     shockLoss: sum(amounts) * sharedWeight / 100 * 0.05 }
+}
+
+
+// Group entire fund positions by their current reference. This is not a look-through industry weight.
+export function referenceRisk(reference: Ma500 | null | undefined,
+  rows: { fund: Pick<Fund, 'code' | 'latest'>; holding: { amount: number } }[],
+  additions: { code: string; amount: number }[] = []) {
+  if (!reference || reference.missing?.length !== 0 || rows.length !== 5) return null
+  const groups = new Map<string, { name: string; codes: string[]; amount: number; added: number }>()
+  let total = 0, added = 0
+  for (const { fund, holding } of rows) {
+    const symbol = reference.matches[fund.code]?.symbol
+    const name = reference.levels[symbol]?.name
+    if (fund.latest !== reference.day || !name || !Number.isFinite(holding.amount) || holding.amount < 0) return null
+    const extra = additions.find(a => a.code === fund.code)?.amount ?? 0
+    if (!holding.amount && !extra) continue
+    const g = groups.get(symbol) ?? { name, codes: [], amount: 0, added: 0 }
+    g.codes.push(fund.code)
+    g.amount += holding.amount
+    g.added += extra
+    groups.set(symbol, g)
+    total += holding.amount
+    added += extra
+  }
+  if (!total) return null
+  const percent = (n: number) => Math.round(n * 1000) / 10
+  return { day: reference.day, groups: [...groups.values()].map(g => ({
+    name: g.name, codes: g.codes, current: percent(g.amount / total),
+    after: percent((g.amount + g.added) / (total + added)),
+    shockLoss: Math.round((g.amount + g.added) * 5) / 100,
+  })).sort((a, b) => b.after - a.after) }
 }

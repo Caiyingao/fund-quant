@@ -6,7 +6,7 @@ import { brake, validation } from './adaptive.mjs'
 import assert from 'node:assert/strict'
 import { codes, compare, constantExposure, modes, rebalance, statistics, targets } from './strategies.mjs'
 
-const { paths, dates, start: boundary, middle, multipliers, multi } = JSON.parse(readFileSync(0, 'utf8'))
+const { paths, dates, start: boundary, middle, multipliers, multi, extendedNav } = JSON.parse(readFileSync(0, 'utf8'))
 assert.deepEqual(Object.keys(paths).sort(), [...codes].sort(), '只允许五只指定基金')
 const cents = n => Math.round(n * 100) / 100
 const last = dates.length - 1
@@ -15,19 +15,24 @@ const join = Object.fromEntries(codes.map(c => [c, dates.indexOf(paths[c].eligib
 const common = Math.max(...Object.values(join))
 const first = Math.max(begin, common)
 assert(begin >= 0 && Math.min(...Object.values(join)) === 0 && last > first + 60)
-const offset = Object.fromEntries(codes.map(c => [c, paths[c].series.length - dates.length]))
-const nav = (code, i) => paths[code].series[i + offset[code]][1]
-const history = (code, i) => paths[code].history[i + offset[code]]
-const fundsAt = dates.map((day, i) => codes.filter(c => i >= join[c]).map(code => {
-  const { series } = paths[code]
-  const j = i + offset[code]
-  assert.equal(series[j][0], day)
-  const { volatility, episodeId } = history(code, i)
-  const prior = j >= 20 ? nav(code, i-20) : paths[code].prior.at(j-20)[1]
-  return { code, series: series.slice(0, j + 1), volatility, episodeId, latest: day,
-    forDay: dates[i+1] ?? day, mom20Pct: cents(100 * (nav(code, i) / prior - 1)),
-    longMA: { dev100: null, dev250: null }, triggers: { standMa20Pct: 0, cross2060Pct: null } }
-}))
+function makeTape(paths, dates, join) {
+  const offset = Object.fromEntries(codes.map(c => [c, paths[c].series.length - dates.length]))
+  const nav = (code, i) => paths[code].series[i + offset[code]][1]
+  const history = (code, i) => paths[code].history[i + offset[code]]
+  const fundsAt = dates.map((day, i) => codes.filter(c => i >= join[c]).map(code => {
+    const { series } = paths[code]
+    const j = i + offset[code]
+    assert.equal(series[j][0], day)
+    const { volatility, episodeId } = history(code, i)
+    const prior = j >= 20 ? nav(code, i-20) : paths[code].prior.at(j-20)[1]
+    return { code, series: series.slice(0, j + 1), volatility, episodeId, latest: day,
+      forDay: dates[i+1] ?? day, mom20Pct: cents(100 * (nav(code, i) / prior - 1)),
+      longMA: { dev100: null, dev250: null }, triggers: { standMa20Pct: 0, cross2060Pct: null } }
+  }))
+  return { dates, join, offset, nav, history, fundsAt }
+}
+const standard = makeTape(paths, dates, join)
+const { offset, nav, history, fundsAt } = standard
 
 // Restart breadth tracking when the membership changes. Never count cash as an advancing fund.
 const before = common ? defensePath(codes.slice(1).map(c => ({
@@ -44,7 +49,9 @@ const model = fundsAt.map((funds, i) => {
   return weights
 })
 
-function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, reuse = false, interval = 5, invested = 8000, offset = 0, scale = 1, schedule, trace, staged = false, factors = multipliers } = {}) {
+function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, reuse = false, interval = 5, invested = 8000, offset = 0, scale = 1, schedule, trace, staged = false, factors = multipliers,
+  tape = standard, trim = false, ledger } = {}) {
+  const { dates, join, nav, history, fundsAt } = tape
   const dynamic = ['trend', 'vol', 'crowd', 'mix', 'monthly', 'defense', 'adaptive'].includes(mode)
   const cadence = mode === 'monthly' ? 20 : interval
   const curve = [], exposures = [], settlements = []
@@ -81,6 +88,12 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
     const rows = decisionInputs(funds, { day, rows: [], status: '收盘回放' }, portfolio)
     value = reserved + proceeds + portfolio.cashPool + rows.reduce((s, r) => s + r.holding.amount, 0)
     assert(Number.isFinite(value) && value > 0 && portfolio.cashPool >= -0.001 && proceeds >= -0.001)
+    if (ledger && i < end) {
+      // Attribution only. These returns never enter the order path.
+      const capital = rows.reduce((s, r) => s + r.holding.shares * nav(r.fund.code, i), 0)
+      const pnl = rows.reduce((s, r) => s + r.holding.shares * (nav(r.fund.code, i+1) - nav(r.fund.code, i)), 0)
+      ledger.push({ capital, pnl })
+    }
     curve.push(value)
     exposures.push(1 - (reserved + portfolio.cashPool + proceeds) / value)
     if (trace) trace.push(exposures.at(-1))
@@ -156,6 +169,20 @@ function simulate(mode, start, end, initialLoss = 0, { delay = 2, friction = 0, 
         }
       }
       allocateDecisions(rows, portfolio, day, mode === 'blendDca' ? factors[day] : undefined)
+      // Isolate one change to the base policy. At most one cut per loss episode.
+      if (trim) for (const r of rows) {
+        const entry = portfolio.funds[r.fund.code]
+        const h = r.holding
+        if (h.netProfit >= 0) entry.cut = false
+        if (entry.cut || !(h.netReturnPct <= -20) || r.verdict !== 'hold') continue
+        const recent = r.fund.series.slice(-10)
+        if (recent.length !== 10 || !recent.every(x => x[1] < x[2] && x[2] < x[3])) continue
+        const qty = Math.floor(Math.min(h.shares * 0.2, h.freeShares + h.fee05Shares) * 100) / 100
+        if (qty > 0) {
+          entry.cut = true
+          Object.assign(r, { verdict: 'sell', sellSharesNow: qty })
+        }
+      }
     }
     for (const r of rows) {
       const code = r.fund.code
@@ -256,15 +283,46 @@ for (const d of dates.slice(dcaStart)) {
   }
 }
 function dcaRun(start, end) {
+  const logs = {}, terminal = {}
   const results = ['fixedDca', 'indexDca', 'multiDca', 'base', 'blendDca', 'multiBlend'].map(mode => {
     const variant = { multiDca: 'indexDca', multiBlend: 'blendDca' }[mode]
+    logs[mode] = []
     const { gain, drawdown, exposure, orders, sells, value } = simulate(variant ?? mode, start, end, 0,
-      { factors: variant ? multi : multipliers })
+      { factors: variant ? multi : multipliers, ledger: logs[mode] })
     const spent = cents(orders.reduce((s, o) => s + (o.side === 'sell' ? 0 : o.amount), 0))
     assert(spent <= 10000.1 && orders.every(o => o.fill > o.day))
+    if (mode === 'multiDca' || mode === 'indexDca') {
+      assert(!sells)
+      terminal[mode] = orders.reduce((s, o) => s + o.amount *
+        (nav(o.code, end) / nav(o.code, dates.indexOf(o.fill)) - 1), 0)
+    }
     return { mode, gain, drawdown, exposure, spent, sells, value }
   })
-  return { start: dates[start], end: dates[end], sessions: end - start, results }
+  const split = (left, right) => {
+    let size = 0, mix = 0, unmatched = 0
+    logs[left].forEach((a, i) => {
+      const b = logs[right][i]
+      if (!a.capital || !b.capital) {
+        if (a.capital !== b.capital) unmatched++
+        size += b.pnl - a.pnl
+        return
+      }
+      const common = Math.min(a.capital, b.capital)
+      const selection = common * (b.pnl / b.capital - a.pnl / a.capital)
+      mix += selection
+      size += b.pnl - a.pnl - selection
+    })
+    const row = mode => results.find(r => r.mode === mode)
+    const delta = cents(row(right).value - row(left).value)
+    return { delta, size: cents(size), mix: cents(mix), other: cents(delta - cents(size) - cents(mix)), unmatched }
+  }
+  // Ex-post, buy-only control. Scale down each order proportionally; no rounding of fractional units.
+  const spent = mode => results.find(r => r.mode === mode).spent
+  const commonSpend = Math.min(spent('indexDca'), spent('multiDca'))
+  const equalSpend = commonSpend ? cents(commonSpend *
+    (terminal.multiDca / spent('multiDca') - terminal.indexDca / spent('indexDca'))) : null
+  return { start: dates[start], end: dates[end], sessions: end - start, results, commonSpend, equalSpend,
+    attribution: { dca: split('indexDca', 'multiDca'), strategy: split('blendDca', 'multiBlend') } }
 }
 const dcaBlocks = []
 for (let i = dcaStart; i + 60 <= last; i += 60) dcaBlocks.push(dcaRun(i, i + 60))
@@ -325,4 +383,31 @@ for (let i = begin; i + 60 <= last; i += 60) {
 }
 result.comparison.twoYears = { full, early: extended(begin, mid), late: extended(mid, last), coverage, blocks }
 result.trades = Object.fromEntries(modes.slice(2).map(mode => [mode, simulate(mode, first, last).orders]))
+// Only base, passive and isolated loss trimming use the longer NAV-only tape.
+const longDates = extendedNav.dates
+const joins = Object.fromEntries(codes.map(c => [c, longDates.indexOf(extendedNav.paths[c].eligible)]))
+assert(Math.min(...Object.values(joins)) === 0 && longDates.at(-1) === dates[last])
+const tape = makeTape(extendedNav.paths, longDates, joins)
+function lossStudy(start, end, loss = 0, friction = 0) {
+  const run = (mode, trim = false) => {
+    const { gain, drawdown, exposure, longest, orders, fees } = simulate(mode, start, end, loss, { tape, trim, friction })
+    const cuts = orders.filter(o => o.underwater)
+    assert(orders.every(o => o.fill > o.day && o.day >= extendedNav.paths[o.code].eligible))
+    assert(trim || cuts.length === 0)
+    const mature = cuts.filter(o => o.forward10 !== null)
+    return { gain, drawdown, exposure, longest, fees, cuts: cuts.length, mature: mature.length,
+      rebound: mature.filter(o => o.forward10 > 0).length }
+  }
+  return { start: longDates[start], end: longDates[end], sessions: end - start,
+    hold: run('hold'), base: run('base'), trim: run('base', true) }
+}
+const longEnd = longDates.length - 1
+const blocks120 = []
+for (let i = 0; i + 120 <= longEnd; i += 120) blocks120.push(lossStudy(i, i + 120))
+result.comparison.lossStudy = {
+  joins: codes.map(code => ({ code, day: extendedNav.paths[code].eligible })),
+  full: lossStudy(0, longEnd), blocks: blocks120,
+  underwater: lossStudy(joins['024481'], longEnd, 0.25),
+  stress: lossStudy(joins['024481'], longEnd, 0.25, 0.002),
+}
 console.log(JSON.stringify(result))

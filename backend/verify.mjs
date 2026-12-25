@@ -56,7 +56,10 @@ for (const [i, h] of closed.horizons.entries()) {
 const shortLedger = ledger.map(r => ({ ...r, day: funds[0].series.at(-6)[0] }))
 assert.deepEqual(reconcile(report, shortLedger, Date.parse(time('15:00'))).horizons.map(h => h.count), [2, 2, 0, 0])
 assert.deepEqual(closed.horizons.map(h => h.days), [1, 5, 10, 20])
-assert(closed.daily.some(d => d.day === mature && d.rows.length === 5 && d.valid === 4))
+// The 20-day scorecard can legitimately exclude a signal already 20 sessions old.
+assert(closed.daily.length <= 20)
+const shortReview = reconcile(report, shortLedger, Date.parse(time('15:00')))
+assert(shortReview.daily.some(d => d.day === shortLedger[0].day && d.rows.length === 5 && d.valid === 4))
 const flat = { series: Array.from({ length: 106 }, () => ['', 1, 1, 1]) }
 const scores = { count: 10, mae: 0.6, outside: 1 }
 assert.equal(evidence(flat, scores).count, 10)

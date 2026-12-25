@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import assert from 'node:assert/strict'
 import { market, buildAllDecisions, parsePortfolio } from './engine.mjs'
 import { codes } from './strategies.mjs'
-import { observe } from '../frontend/src/portfolioRisk.ts'
+import { observe, referenceRisk } from '../frontend/src/portfolioRisk.ts'
 import { classify, defenseReview } from '../frontend/src/defense.ts'
 
 const site = 'https://caiyingao.github.io/fund-quant/report.json'
@@ -63,6 +63,22 @@ export function evidence(fund, checked) {
     : checked.outside > checked.count * 0.2 || checked.mae > 1 ? '误差偏大' : '可供参考'
   return { count, median, positive: returns.filter(x => x > 0).length,
     errorCount: checked.count, mae: checked.mae, outside: checked.outside, level }
+}
+
+// Count dates, not five correlated observations as five independent days.
+// Only use sessions with official NAVs for all five funds; a missing batch stays in the denominator.
+export function tailQuality(funds, scored, today) {
+  const dates = funds[0].series.map(r => r[0]).filter(d => d >= '2026-12-24' && d <= today &&
+    funds.every(f => f.series.some(x => x[0] === d))).slice(-20)
+  const samples = scored.filter(r => dates.includes(r.day) && r.error !== null)
+  const errors = samples.map(r => r.error).sort((a, b) => a - b)
+  const full = dates.filter(day => samples.filter(r => r.day === day).length === codes.length)
+  const byCutoff = full.filter(day => samples.filter(r => r.day === day).every(r => r.at <= '14:50:00'))
+  return { end: dates.at(-1) ?? null, sessions: dates.length, complete: full.length, byCutoff: byCutoff.length,
+    count: samples.length, missing: dates.length * codes.length - samples.length,
+    mae: average(errors), bias: average(samples.map(r => r.move - r.actual)),
+    p90: errors[Math.ceil(errors.length * 0.9) - 1] ?? null,
+    outside: samples.filter(r => r.error > r.band).length }
 }
 
 const horizonsDays = [1, 5, 10, 20]
@@ -126,7 +142,7 @@ export function reconcile(report, history, now) {
       rows: batch.map(({ code, verdict, forward }) => ({ code, verdict, forward })) }
   })
   const proof = Object.fromEntries(funds.map((f, i) => [f.code, evidence(f, byFund[i])]))
-  const review = { records: saved, daily, evidence: proof, byFund, recent: scored.filter(r => r.day === scored.at(-1).day), count: valid.length,
+  const review = { quality: tailQuality(funds, scored, today), records: saved, daily, evidence: proof, byFund, recent: scored.filter(r => r.day === scored.at(-1).day), count: valid.length,
     days: new Set(saved.map(r => r.day)).size, mae: average(valid.map(r => r.error)),
     outside: valid.filter(r => r.error > r.band).length, horizons }
   return review
@@ -165,7 +181,10 @@ function remind() {
   const { rows, tail, clock } = evaluate(report, book, now)
   const risk = observe(report.funds, report.pulse.funds, rows.map(r => r.holding.amount))
   const defense = defenseReview(report.funds)
-  const result = { source, ma500: report.ma500, scorecard: report.review?.horizons, latestReview: report.review?.daily?.[0], beijing: stamp(now), session: clock.status, tail, generated: report.pulse.generated,
+  const referenceGroups = referenceRisk(report.ma500, rows,
+    rows.filter(r => r.verdict === 'buy').map(r => ({ code: r.fund.code, amount: r.allocation.suggestedAmount })))
+  const result = { source, referenceGroups, tailQuality: report.review?.quality,
+    researchSummary: report.researchSummary, ma500: report.ma500, scorecard: report.review?.horizons, latestReview: report.review?.daily?.[0], beijing: stamp(now), session: clock.status, tail, generated: report.pulse.generated,
     cash: book.cashPool, observation: risk && { day: risk.day, regime: risk.regime,
       concentration: risk.concentration, downDays: risk.downDays, worstTogether: risk.worstTogether,
       breadth: risk.short.breadth, corr20: risk.short.correlation, corr60: risk.long.correlation,

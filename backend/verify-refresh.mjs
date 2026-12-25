@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
 import { market, buildAllDecisions } from './engine.mjs'
-import { rememberEstimates } from './audit.mjs'
+import { referenceRisk } from '../frontend/src/portfolioRisk.ts'
+import { rememberEstimates, tailQuality } from './audit.mjs'
 const { planBuys, parseBudget } = await import('../frontend/src/conditions.ts')
 const { reportInterval } = await import('../frontend/src/report.ts')
 import { usePortfolio, retryTime } from '../frontend/src/portfolio.ts'
@@ -209,3 +210,24 @@ await client.sync()
 assert.equal(requests, 4)
 app.unmount()
 console.log('Verified 403/429 cooldown across reload, retry, deduplication, session transitions and reference-only estimates')
+
+
+// Fully synthetic dates so missing days and incomplete NAVs remain testable as the live window moves.
+const trialDates = Array.from({ length: 22 }, (_, i) => '2027-01-' + String(i + 1).padStart(2, '0'))
+const groupRows = funds.map(f => ({ fund: { code: f.code, latest: day }, holding: { amount: 100 } }))
+const ref = { day, levels: { x: { name: '甲' }, y: { name: '乙' } }, missing: [],
+  matches: Object.fromEntries(funds.map((f, i) => [f.code, { symbol: i < 3 ? 'x' : 'y' }])) }
+const group = referenceRisk(ref, groupRows, [{ code: funds[4].code, amount: 300 }])
+assert.equal(group.groups[0].current, 40)
+assert.equal(group.groups[0].after, 62.5)
+assert.equal(group.groups[0].shockLoss, 25)
+assert.equal(referenceRisk({ ...ref, missing: ['甲'] }, groupRows), null)
+assert.equal(referenceRisk({ ...ref, day: '' }, groupRows), null)
+const cohort = funds.map((f, i) => ({ code: f.code, series: trialDates.slice(0, i ? 22 : 21).map(d => [d]) }))
+const marks = (day, at) => cohort.map(f => ({ day, at, code: f.code, move: 1, actual: 1.25, error: 0.25, band: 0.2 }))
+const quality = tailQuality(cohort, [...marks(trialDates[0], '14:45:01'), ...marks(trialDates[1], '14:50:00'),
+  ...marks(trialDates[2], '14:50:01'), ...marks(trialDates[3], '14:46:00').slice(1)], trialDates.at(-1))
+assert.deepEqual(quality, { end: trialDates[20], sessions: 20, complete: 2, byCutoff: 1, count: 14,
+  missing: 86, mae: 0.25, bias: -0.25, p90: 0.25, outside: 14 })
+assert.equal(tailQuality(cohort, [], trialDates.at(-1)).p90, null)
+console.log('Verified group concentration, budget impact, cutoff, missing days and signed errors')

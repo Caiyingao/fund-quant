@@ -71,7 +71,8 @@ export function rebalance(rows, targets, mode, value, cash, i, entries, scale = 
 export function statistics(curve, exposures, orders, initial) {
   const returns = curve.slice(1).map((v, i) => v / curve[i] - 1)
   const mu = mean(returns)
-  const sd = Math.sqrt(returns.reduce((s, x) => s + (x - mu) ** 2, 0) / (returns.length - 1))
+  const sd = returns.length > 1
+    ? Math.sqrt(returns.reduce((s, x) => s + (x - mu) ** 2, 0) / (returns.length - 1)) : null
   let high = curve[0], peakAt = 0, longest = 0, trough = 0
   for (const [i, v] of curve.entries()) {
     if (v >= high) { high = v; peakAt = i }

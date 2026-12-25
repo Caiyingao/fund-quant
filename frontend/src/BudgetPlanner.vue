@@ -3,13 +3,16 @@ import { computed, ref } from 'vue'
 import { ChevronRight, Calculator } from '@lucide/vue'
 import { parseBudget, planBuys, type DecisionRow, type Market } from './conditions'
 import type { HoldingsFile } from './portfolio'
-import { money } from './report'
+import { money, type Ma500 } from './report'
+import { referenceRisk } from './portfolioRisk'
 
-const props = defineProps<{ rows: DecisionRow[]; portfolio: HoldingsFile; market: Market }>()
+const props = defineProps<{ rows: DecisionRow[]; portfolio: HoldingsFile; market: Market; ma500?: Ma500 | null }>()
 defineEmits<{ select: [code: string] }>()
 const input = ref('')
 const limit = computed(() => parseBudget(input.value))
 const plan = computed(() => limit.value === null ? null : planBuys(props.rows, props.portfolio, props.market, limit.value))
+const grouped = computed(() => referenceRisk(props.ma500, props.rows,
+  plan.value && !plan.value.blocked ? plan.value.items : []))
 const dates = computed(() => [...new Set(props.rows.map(r => r.fund.latest))].join('、'))
 </script>
 
@@ -30,6 +33,15 @@ const dates = computed(() => [...new Set(props.rows.map(r => r.fund.latest))].jo
         @click="input = String(v)">{{ v }}</button>
     </div>
     <p v-if="input && !plan" class="invalid" role="alert">请输入大于 0 的金额，最多两位小数。</p>
+    <details v-if="grouped" class="risk">
+      <summary>同向集中度 · {{ grouped.groups[0].name }} {{ grouped.groups[0].current }}%<template v-if="plan?.total"> → {{ grouped.groups[0].after }}%</template></summary>
+      <p>{{ grouped.day }} 按参考指数归组，占已确认基金市值的比例，未计现金。仅表示走势相似，不能当成行业持仓。</p>
+      <div v-for="g in grouped.groups" :key="g.name">
+        <b>{{ g.name }} · {{ g.codes.length }} 只</b>
+        <span>{{ g.current }}%<template v-if="plan?.total"> → {{ g.after }}%</template> · {{ money(g.shockLoss) }}</span>
+      </div>
+      <p>金额为{{ plan?.total ? '试算加仓后' : '当前' }}该组基金同时跌 5% 的假设损失，其他基金不变。</p>
+    </details>
     <template v-if="plan">
       <div class="result" aria-live="polite">
         <div class="plan-top">
@@ -46,6 +58,9 @@ const dates = computed(() => [...new Set(props.rows.map(r => r.fund.latest))].jo
         <p v-if="plan.total && plan.cashPool > (portfolio.cashPool ?? 0)">含假设资金 {{ money(plan.cashPool - (portfolio.cashPool ?? 0)) }}，不与原方案叠加。</p>
         <p v-if="!plan.blocked">按资金池 {{ money(plan.cashPool) }} 试算，风控上限 {{ money(plan.ceiling) }}。</p>
       </div>
+      <p v-if="plan.total && grouped && grouped.groups[0].after > 50" class="invalid">
+        试算后，{{ grouped.groups[0].name }}同向组占 {{ grouped.groups[0].after }}%，组内同跌 5% 约损失 {{ money(grouped.groups[0].shockLoss) }}。
+      </p>
       <div v-if="!plan.blocked" class="choices">
         <button v-for="(item, i) in plan.items" :key="item.code" :class="{ picked: item.amount > 0 }"
           @click="$emit('select', item.code)">
@@ -88,6 +103,8 @@ input::placeholder { font-size: 13px; }
 .choice { flex: 1; min-width: 0; }
 .choices button > b { max-width: 40%; overflow-wrap: anywhere; }
 small { display: block; margin-top: 2px; }
+.risk { font-size: 12px; }
+.risk div { display: flex; flex-wrap: wrap; justify-content: space-between; padding: 6px 0 0; }
 summary { margin-top: 9px; cursor: pointer; }
 details p { margin-top: 6px; }
 @media (max-width: 400px) {

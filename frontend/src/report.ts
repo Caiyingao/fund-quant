@@ -196,6 +196,8 @@ export interface Evidence {
 }
 
 export interface SignalReview {
+  quality?: { end: string | null; sessions: number; complete: number; byCutoff: number; count: number
+    missing: number; mae: number | null; bias: number | null; p90: number | null; outside: number }
   evidence?: Record<string, Evidence>
   daily?: { day: string; at: string | null; valid: number; rows: {
     code: string; verdict: 'buy' | 'hold' | 'sell' | 'pending'; forward: (number | null)[]
