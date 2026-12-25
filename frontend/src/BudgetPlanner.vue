@@ -69,6 +69,12 @@ const dates = computed(() => [...new Set(props.rows.map(r => r.fund.latest))].jo
         <strong v-else-if="plan.committed >= (limit ?? 0)">今日额度已用完</strong>
         <strong v-else-if="plan.total">拟分配 {{ money(plan.total) }} · 留存现金 {{ money(plan.remaining) }}</strong>
         <strong v-else>本次不加仓 · 留存 {{ money(plan.remaining) }}</strong>
+        <div v-if="!plan.blocked && plan.ceiling > 0" class="cap-meter" aria-label="单日风控额度使用率">
+          <div class="r-bar-track">
+            <div class="r-bar-fill" :style="{ width: Math.min(100, (plan.total / plan.ceiling) * 100) + '%' }" />
+          </div>
+          <small>已用单日上限 {{ Math.min(100, (plan.total / plan.ceiling) * 100).toFixed(0) }}%</small>
+        </div>
         <p v-if="plan.committed">已从现金池扣除及待确认买入共 {{ money(plan.committed) }}。</p>
         <p v-if="plan.preview && !plan.blocked">依据 {{ dates }} 正式净值推演，交易时段请核对盘中行情。</p>
         <p v-if="plan.total && plan.cashPool > (portfolio.cashPool ?? 0)">含假设新增资金 {{ money(plan.cashPool - (portfolio.cashPool ?? 0)) }}，不与原方案叠加。</p>
@@ -100,15 +106,15 @@ const dates = computed(() => [...new Set(props.rows.map(r => r.fund.latest))].jo
         </button>
       </div>
 
-      <details v-if="!plan.blocked && allocatorPlans.length" class="fold-box" :open="standalone">
-        <summary>比较 {{ allocatorPlans.length }} 种分配方案和压力情景</summary>
-        <div class="fold-content">
+      <details v-if="!plan.blocked && allocatorPlans.length" class="r-fold" :open="standalone">
+        <summary class="r-fold-sum">比较 {{ allocatorPlans.length }} 种分配方案和压力情景</summary>
+        <div class="r-fold-body">
           <div v-for="ap in allocatorPlans" :key="ap.method" class="alt-row">
             <b>{{ ap.label.replace(/（.*）/, '') }}</b>
-            <span>投 {{ money(ap.totalAllocated) }} · 留 {{ money(ap.remainingCash) }}<template v-if="ap.afterRisk"> · 波动 {{ ap.afterRisk.annVolPct.toFixed(1) }}%</template></span>
+            <span class="num">投 {{ money(ap.totalAllocated) }} · 留 {{ money(ap.remainingCash) }}<template v-if="ap.afterRisk"> · 波动 {{ ap.afterRisk.annVolPct.toFixed(1) }}%</template></span>
           </div>
           <template v-if="extremeStress">
-            <p class="disc">{{ extremeStress.disclaimer }}</p>
+            <p class="r-disclaimer">{{ extremeStress.disclaimer }}</p>
             <div v-for="sc in extremeStress.scenarios" :key="sc.id" class="alt-row">
               <span>{{ sc.label }}</span>
               <span class="num">{{ signedMoney(sc.beforeLossYuan) }} → {{ signedMoney(sc.afterLossYuan) }}</span>
@@ -118,9 +124,9 @@ const dates = computed(() => [...new Set(props.rows.map(r => r.fund.latest))].jo
       </details>
     </template>
 
-    <details v-if="grouped || stress" class="fold-box">
-      <summary>历史压力与同向集中度<template v-if="stress"> · 最差 6 天均值 {{ signedMoney(stress.current.mean) }}</template></summary>
-      <div class="fold-content">
+    <details v-if="grouped || stress" class="r-fold">
+      <summary class="r-fold-sum">历史压力与同向集中度<template v-if="stress"> · 最差 6 天均值 {{ signedMoney(stress.current.mean) }}</template></summary>
+      <div class="r-fold-body fold-content">
         <template v-if="stress">
           <p>按当前持仓重放截至 {{ stress.end }} 的 120 个交易日，最差单日为 {{ stress.current.day }}（{{ signedMoney(stress.current.worst) }}）。</p>
           <p v-if="plan?.total">按试算金额加仓后，最差 6 天均值 {{ signedMoney(stress.after.mean) }}，最差单日 {{ signedMoney(stress.after.worst) }}。</p>
@@ -129,15 +135,15 @@ const dates = computed(() => [...new Set(props.rows.map(r => r.fund.latest))].jo
           <b class="sub-hd">同向指数集中度（{{ grouped.day }}）</b>
           <div v-for="g in grouped.groups" :key="g.name" class="alt-row">
             <b>{{ g.name }} · {{ g.codes.length }} 只</b>
-            <span>{{ g.current }}%<template v-if="plan?.total"> → {{ g.after }}%</template> · 同跌5%约 {{ money(g.shockLoss) }}</span>
+            <span class="num">{{ g.current }}%<template v-if="plan?.total"> → {{ g.after }}%</template> · 同跌5%约 {{ money(g.shockLoss) }}</span>
           </div>
         </template>
       </div>
     </details>
 
-    <details class="fold-box">
-      <summary>试算金额与限额规则</summary>
-      <div class="fold-content">
+    <details class="r-fold">
+      <summary class="r-fold-sum">试算金额与限额规则</summary>
+      <div class="r-fold-body fold-content">
         <p>输入今日总上限（含已有现金池）。{{ budgetRule }}仅作本地试算，不改变 14:50 提醒或自动下单。</p>
       </div>
     </details>
@@ -257,6 +263,21 @@ label {
   margin-top: 4px;
 }
 
+.cap-meter {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 4px;
+}
+
+.cap-meter small {
+  font-size: 11px;
+  font-weight: 620;
+  color: var(--brand);
+  white-space: nowrap;
+}
+
 .stress-delta {
   margin-top: 9px;
   font-size: 12px;
@@ -330,19 +351,6 @@ label {
   flex-shrink: 0;
 }
 
-.fold-box {
-  margin-top: 10px;
-  border-top: 1px solid var(--line);
-  padding-top: 4px;
-}
-
-.fold-box summary {
-  font-size: 12.5px;
-  font-weight: 640;
-  color: var(--brand);
-  padding: 8px 0;
-}
-
 .fold-content {
   padding-bottom: 6px;
   font-size: 12px;
@@ -358,14 +366,6 @@ label {
   display: block;
   margin-top: 8px;
   color: var(--ink);
-}
-
-.disc {
-  margin: 6px 0;
-  padding: 6px 9px;
-  border-radius: 8px;
-  background: var(--warn-bg);
-  color: #92400e;
 }
 
 .alt-row {

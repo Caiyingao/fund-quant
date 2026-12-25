@@ -63,6 +63,7 @@ const route = (): Page => {
 const page = shallowRef<Page>(route())
 const isMobile = shallowRef(typeof window !== 'undefined' ? window.matchMedia('(max-width: 960px)').matches : false)
 const detailSheetOpen = shallowRef(false)
+const sheetVisible = computed(() => isMobile.value && detailSheetOpen.value && !!data.value && !!chosen.value)
 const backButton = useTemplateRef<HTMLButtonElement>('backButton')
 let opener: HTMLElement | null = null
 
@@ -87,13 +88,26 @@ const observation = computed(() => {
 
 function syncMedia(e?: MediaQueryListEvent) {
   isMobile.value = e ? e.matches : window.matchMedia('(max-width: 960px)').matches
-  if (!isMobile.value && detailSheetOpen.value) closeDetailSheet()
+  if (!isMobile.value && detailSheetOpen.value) {
+    detailSheetOpen.value = false
+    opener = null
+    if (history.state?.fundSheet) {
+      history.replaceState(null, '', window.location.pathname + window.location.search + window.location.hash)
+    }
+  }
 }
 
-watch([detailSheetOpen, isMobile], ([open, mobile]) => {
-  document.documentElement.classList.toggle('sheet-lock', open && mobile)
-  if (open && mobile) nextTick(() => backButton.value?.focus({ preventScroll: true }))
-  else nextTick(() => opener?.focus({ preventScroll: true }))
+watch(sheetVisible, (visible, wasVisible) => {
+  document.documentElement.classList.toggle('sheet-lock', visible)
+  if (visible) {
+    nextTick(() => backButton.value?.focus({ preventScroll: true }))
+  } else if (wasVisible) {
+    const target = opener
+    opener = null
+    if (target?.isConnected) {
+      nextTick(() => target.focus({ preventScroll: true }))
+    }
+  }
 })
 
 function setPage(target: Page) {
@@ -244,7 +258,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <header :inert="detailSheetOpen" id="home" class="app-header">
+  <header :inert="sheetVisible" id="home" class="app-header">
     <div class="bar wrap">
       <button class="brand" type="button" aria-label="FundQuant 首页" @click="setPage('dashboard')">
         <span class="brand-logo" aria-hidden="true">
@@ -305,7 +319,7 @@ onUnmounted(() => {
     </div>
   </div>
 
-  <main :inert="detailSheetOpen" class="wrap app-main">
+  <main :inert="sheetVisible" class="wrap app-main">
     <p v-if="updateNeeded && page !== 'holdings'" role="alert" class="status-banner warning">
       <span>发现新版本资源，请重新加载页面。</span>
       <button type="button" class="banner-action" @click="reloadPage">立即刷新</button>
@@ -351,7 +365,7 @@ onUnmounted(() => {
     />
 
     <!-- Tab 2: Dedicated Budget & Stress Simulator -->
-    <section v-else-if="data && holdings && page === 'planner'" class="planner-screen" aria-label="今日加仓试算专页">
+    <section v-else-if="data && holdings && page === 'planner'" class="planner-screen view-enter" aria-label="今日加仓试算专页">
       <div class="screen-intro">
         <div>
           <span class="screen-kicker">仅供试算，不会修改账本</span>
@@ -373,7 +387,7 @@ onUnmounted(() => {
     </section>
 
     <!-- Tab 1: Home Decision Feed (Mobile App Cards / Desktop 2-Column) -->
-    <div v-else-if="data && chosen" class="layout">
+    <div v-else-if="data && chosen" class="layout view-enter">
       <aside class="left-stack">
         <PulsePanel
           :pulse="data.pulse"
@@ -476,7 +490,7 @@ onUnmounted(() => {
   </Transition>
 
   <!-- Mobile Fixed Frosted Bottom Tab Bar (Thumb Zone) -->
-  <nav :inert="detailSheetOpen" class="app-tabbar" aria-label="主导航栏">
+  <nav :inert="sheetVisible" class="app-tabbar" aria-label="主导航栏">
     <button
       type="button"
       class="tab-item"
@@ -528,9 +542,11 @@ onUnmounted(() => {
     </button>
   </nav>
 
-  <dialog ref="guide">
-    <button class="icon close" type="button" aria-label="关闭" @click="guide?.close()"><X :size="18" /></button>
-    <h2>今日买卖规则说明</h2>
+  <dialog ref="guide" aria-labelledby="guide-title">
+    <div class="dialog-bar">
+      <h2 id="guide-title">今日买卖规则说明</h2>
+      <button class="icon" type="button" aria-label="关闭" @click="guide?.close()"><X :size="18" /></button>
+    </div>
     <p>优先显示发布时的持仓快照。收到有效估算、进入编辑页或下拉刷新时，核对 GitHub 最新持仓。市值按确认份额和最新正式净值计算，盘中估算单独展示。随机定投或减仓后在「持仓记账」登记，确认份额后入账。下拉可同步持仓和云端行情。交易时段会尝试用最新报价在本机重算，结果仅在本机展示。</p>
 
     <h3>一、三态滞回风控（绝不带亏卖出 + 利润保护）</h3>

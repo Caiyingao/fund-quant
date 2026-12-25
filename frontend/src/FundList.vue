@@ -60,14 +60,14 @@ defineEmits<{ select: [code: string] }>()
           </div>
           <div class="fcm-col">
             <span>持有收益率</span>
-            <b v-if="row.holding.shares > 0 && row.holding.returnPct !== null" :class="row.holding.returnPct >= 0 ? 'up' : 'down'">
+            <b v-if="row.holding.shares > 0 && row.holding.returnPct !== null" :class="row.holding.returnPct > 0 ? 'up' : row.holding.returnPct < 0 ? 'down' : ''">
               {{ pct(row.holding.returnPct, 1) }}
             </b>
             <b v-else>—</b>
           </div>
           <div class="fcm-col">
             <span>{{ row.dayView?.source === '正式净值' ? '今日变动' : '今日预估' }}</span>
-            <b v-if="row.dayView" :class="row.dayView.profit >= 0 ? 'up' : 'down'">
+            <b v-if="row.dayView" :class="row.dayView.profit > 0 ? 'up' : row.dayView.profit < 0 ? 'down' : ''">
               {{ signedMoney(row.dayView.profit) }}
             </b>
             <b v-else class="muted-val">待更新</b>
@@ -166,7 +166,8 @@ defineEmits<{ select: [code: string] }>()
 @media (hover: hover) {
   .fund-card:hover {
     border-color: var(--brand-border);
-    box-shadow: 0 6px 18px rgba(11, 110, 91, 0.08);
+    box-shadow: var(--shadow-hover);
+    transform: translateY(-1px);
   }
 }
 
@@ -298,7 +299,8 @@ defineEmits<{ select: [code: string] }>()
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-top: 2px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
 }
 
 .fc-hint {

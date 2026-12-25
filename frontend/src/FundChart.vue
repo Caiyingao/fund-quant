@@ -80,6 +80,10 @@ function render() {
       trigger: 'axis',
       confine: true,
       renderMode: 'richText',
+      backgroundColor: 'rgba(14, 30, 27, 0.92)',
+      borderColor: 'rgba(182, 226, 213, 0.25)',
+      borderWidth: 1,
+      textStyle: { color: '#f4fffb', fontSize: 12 },
       valueFormatter: (n: number | null) => n == null ? '—' : n.toFixed(4),
     },
     xAxis: {
@@ -88,14 +92,14 @@ function render() {
       boundaryGap: false,
       axisLine: { show: false },
       axisTick: { show: false },
-      axisLabel: { color: '#728780', hideOverlap: true, formatter: (s: string) => s.slice(5) },
+      axisLabel: { color: '#5f736d', fontSize: 11, hideOverlap: true, formatter: (s: string) => s.slice(5) },
     },
     yAxis: {
       type: 'value',
       scale: true,
       splitNumber: 4,
-      axisLabel: { color: '#728780' },
-      splitLine: { lineStyle: { color: '#e6edea', type: 'dashed' } },
+      axisLabel: { color: '#5f736d', fontSize: 11 },
+      splitLine: { lineStyle: { color: '#e4ebf0', type: 'dashed' } },
     },
     series: baseSeries,
   }, true)

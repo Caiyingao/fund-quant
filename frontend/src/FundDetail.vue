@@ -250,13 +250,15 @@ const chartKeys = computed(() => {
         <p v-if="ma500 && match?.correlations" class="decision-detail">
           {{ ma500.day.slice(5) }} 定投研究 · {{ match.tracked ? '跟踪标的' : '动态匹配' }}「{{ ma500.levels[match.symbol].name }}」相对 MA500 {{ pct(ma500.levels[match.symbol].gap) }}，模拟 {{ match.multiple }} 倍。未计入操作建议。
         </p>
-        <details v-if="evidence" class="proof">
-          <summary>判断置信度 · {{ evidence.level }} · 相似走势 {{ evidence.count }} 段</summary>
-          <p v-if="evidence.median !== null">截至 {{ fund.latest }}，相似走势后 10 个交易日的涨跌中位数为 {{ pct(evidence.median) }}，其中 {{ evidence.positive }} 段上涨。</p>
-          <p v-else>没有找到已走完 10 个交易日的相似走势。</p>
-          <p v-if="evidence.errorCount">原买卖模型近 {{ evidence.errorCount }} 次尾盘估算平均偏差 {{ evidence.mae }} 个百分点，{{ evidence.outside }} 次超出误差带。</p>
-          <p v-else>尚无可核对的尾盘估算。收盘拟合误差单独列在下方。</p>
-          <p>按净值偏离 {{ rules.maFast }} 日线、两条均线的差距和近 5 日涨跌匹配。至少 5 段不重叠走势和 10 笔尾盘实测才评价误差。样本数量不能代表买卖成功率。</p>
+        <details v-if="evidence" class="r-fold proof">
+          <summary class="r-fold-sum proof-sum">判断置信度 · {{ evidence.level }} · 相似走势 {{ evidence.count }} 段</summary>
+          <div class="r-fold-body">
+            <p v-if="evidence.median !== null">截至 {{ fund.latest }}，相似走势后 10 个交易日的涨跌中位数为 {{ pct(evidence.median) }}，其中 {{ evidence.positive }} 段上涨。</p>
+            <p v-else>没有找到已走完 10 个交易日的相似走势。</p>
+            <p v-if="evidence.errorCount">原买卖模型近 {{ evidence.errorCount }} 次尾盘估算平均偏差 {{ evidence.mae }} 个百分点，{{ evidence.outside }} 次超出误差带。</p>
+            <p v-else>尚无可核对的尾盘估算。收盘拟合误差单独列在下方。</p>
+            <p>按净值偏离 {{ rules.maFast }} 日线、两条均线的差距和近 5 日涨跌匹配。至少 5 段不重叠走势和 10 笔尾盘实测才评价误差。样本数量不能代表买卖成功率。</p>
+          </div>
         </details>
 
         <!-- Action-specific execution strip -->
@@ -295,7 +297,7 @@ const chartKeys = computed(() => {
           </div>
           <div>
             <span>持仓盈亏</span>
-            <b :class="row.holding.profit >= 0 ? 'up' : 'down'">
+            <b :class="row.holding.profit > 0 ? 'up' : row.holding.profit < 0 ? 'down' : ''">
               {{ signedMoney(row.holding.profit) }}
               <small v-if="row.holding.returnPct !== null">{{ pct(row.holding.returnPct, 2) }}</small>
             </b>
@@ -303,7 +305,7 @@ const chartKeys = computed(() => {
           <div>
             <span>{{ row.isLossMode ? '距回本还需涨' : row.state === 'ARMED' ? '峰值利润保护' : `距收益 +${rules.armReturnPct}%` }}</span>
             <b v-if="row.isLossMode" class="be-num">+{{ row.holding.breakevenPct.toFixed(1) }}%</b>
-            <b v-else-if="row.state === 'ARMED'" class="up">{{ money(row.holding.peakProfit) }}</b>
+            <b v-else-if="row.state === 'ARMED'" :class="row.holding.peakProfit > 0 ? 'up' : ''">{{ money(row.holding.peakProfit) }}</b>
             <b v-else class="be-num">待达 +{{ rules.armReturnPct }}%</b>
           </div>
         </div>
@@ -325,7 +327,7 @@ const chartKeys = computed(() => {
           补仓 <b>{{ money(simAddResult.add) }}</b> 后：收益率从 <b>{{ pct(row.holding.returnPct!, 1) }}</b> 摊薄至
           <b>{{ pct(simAddResult.newRet, 1) }}</b>，回本所需涨幅从
           <b>+{{ row.holding.breakevenPct.toFixed(1) }}%</b> 降至
-          <b class="down">+{{ simAddResult.newBreakeven.toFixed(1) }}%</b>（少涨 <b>{{ simAddResult.savedGain.toFixed(1) }}</b> 个百分点）。
+          <b class="brand-accent">+{{ simAddResult.newBreakeven.toFixed(1) }}%</b>（少涨 <b>{{ simAddResult.savedGain.toFixed(1) }}</b> 个百分点）。
         </p>
       </section>
 
@@ -513,10 +515,12 @@ const chartKeys = computed(() => {
   font-size: 12px;
   margin-top: 10px;
   line-height: 1.6;
+  border-top-color: rgba(14, 30, 27, 0.08);
 }
-.proof summary {
-  font-weight: 650;
-  color: var(--brand);
+.proof-sum {
+  font-size: 12.5px;
+  min-height: 36px;
+  padding: 8px 0 4px;
 }
 .proof p {
   margin-top: 5px;

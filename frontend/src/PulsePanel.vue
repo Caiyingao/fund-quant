@@ -69,6 +69,14 @@ const summary = computed(() => {
     actions,
     headline,
     nextLook,
+    segments: rows
+      .filter(r => r.holding.amount > 0 && totalAmount > 0)
+      .map((r, i) => ({
+        code: r.fund.code,
+        name: r.name.slice(0, 2),
+        pct: Math.round((r.holding.amount / totalAmount) * 1000) / 10,
+        color: ['#6ee7b7', '#99f6e4', '#fde68a', '#bae6fd', '#e2e8f0'][i % 5],
+      })),
   }
 })
 
@@ -115,14 +123,14 @@ const timing = computed(() => {
         <div class="wealth-metrics">
           <div class="wm-item">
             <span>持仓盈亏</span>
-            <b :class="summary.totalProfit >= 0 ? 'hero-up' : 'hero-down'">
+            <b :class="summary.totalProfit > 0 ? 'hero-up' : summary.totalProfit < 0 ? 'hero-down' : ''">
               {{ signedMoney(summary.totalProfit) }}
               <small v-if="summary.totalRet !== null">({{ pct(summary.totalRet, 1) }})</small>
             </b>
           </div>
           <div v-if="summary.estDayProfit !== null" class="wm-item">
             <span>{{ summary.estimated ? '今日预估盈亏' : '今日持仓变动' }}</span>
-            <b :class="summary.estDayProfit >= 0 ? 'hero-up' : 'hero-down'">
+            <b :class="summary.estDayProfit > 0 ? 'hero-up' : summary.estDayProfit < 0 ? 'hero-down' : ''">
               {{ signedMoney(summary.estDayProfit) }}
             </b>
           </div>
@@ -146,6 +154,18 @@ const timing = computed(() => {
             <b>{{ r.name }}</b>
             <span>{{ r.verdict === 'sell' ? '减仓 ' + r.sellSharesNow.toFixed(2) + ' 份' : '加仓 ' + money(r.allocation.suggestedAmount) }}</span>
           </div>
+        </div>
+      </div>
+
+      <!-- Subtle Portfolio Weight Strip -->
+      <div v-if="summary.segments.length" class="mix-strip" aria-label="五只基金市值占比分布">
+        <div class="mix-bar">
+          <i v-for="seg in summary.segments" :key="seg.code" :style="{ width: seg.pct + '%', background: seg.color }" />
+        </div>
+        <div class="mix-legend">
+          <span v-for="seg in summary.segments" :key="seg.code">
+            <i :style="{ background: seg.color }" />{{ seg.name }} {{ seg.pct.toFixed(0) }}%
+          </span>
         </div>
       </div>
     </section>
@@ -176,7 +196,7 @@ const timing = computed(() => {
   border-radius: var(--radius-xl);
   overflow: hidden;
   background: var(--surface);
-  box-shadow: var(--shadow-elevated);
+  box-shadow: var(--shadow-hero);
   border: 1px solid rgba(10, 70, 59, 0.14);
 }
 
@@ -184,11 +204,9 @@ const timing = computed(() => {
   position: relative;
   isolation: isolate;
   overflow: hidden;
-  padding: 18px 18px 16px;
+  padding: 18px 18px 15px;
   color: #f5fffc;
-  background:
-    radial-gradient(circle at 90% 10%, rgba(153, 246, 228, 0.2), transparent 48%),
-    linear-gradient(135deg, #062923 0%, #0a463b 56%, #0f6250 100%);
+  background: var(--hero-gradient);
 }
 
 .hero-mesh {
@@ -338,6 +356,49 @@ h1 {
   display: flex;
   justify-content: space-between;
   gap: 8px;
+}
+
+.mix-strip {
+  margin-top: 12px;
+  display: grid;
+  gap: 6px;
+}
+
+.mix-bar {
+  display: flex;
+  gap: 2px;
+  height: 5px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.mix-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+}
+
+.mix-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 11px;
+  color: rgba(214, 245, 234, 0.84);
+}
+
+.mix-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.mix-legend i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  display: inline-block;
 }
 
 .timing-status {

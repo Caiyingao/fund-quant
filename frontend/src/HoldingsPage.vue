@@ -349,7 +349,7 @@ function chooseMode(key: typeof modes[number]['key']) {
 </script>
 
 <template>
-  <section class="editor-page" aria-label="持仓记账与校准">
+  <section class="editor-page view-enter" aria-label="持仓记账与校准">
     <section class="panel overview">
       <div class="summary">
         <div class="summary-top">
@@ -363,7 +363,7 @@ function chooseMode(key: typeof modes[number]['key']) {
           <div>估算总成本<b>{{ money(totals.cost) }}</b></div>
           <div>
             持仓盈亏 <span v-if="totals.ret !== null">({{ pct(totals.ret, 1) }})</span>
-            <b :class="totals.profit >= 0 ? 'hero-up' : 'hero-down'">{{ signedMoney(totals.profit) }}</b>
+            <b :class="totals.profit > 0 ? 'hero-up' : totals.profit < 0 ? 'hero-down' : ''">{{ signedMoney(totals.profit) }}</b>
           </div>
         </div>
       </div>
@@ -441,11 +441,11 @@ function chooseMode(key: typeof modes[number]['key']) {
 
       <p v-if="openingPeriod" class="hint">自 {{ TRACKING_START }} 开始跟踪。{{ openingPeriod }}新增份额单独计时。</p>
 
-      <div v-if="unpaidIndex >= 0" class="operation">
+      <div v-if="unpaidIndex >= 0" class="operation unpaid-box">
         <label>补录赎回到账日 · 确认于 {{ portfolio?.funds[fund.code].executions?.[unpaidIndex]?.day }}
           <input v-model="draft.payment" type="date" :max="beijingDay()" />
         </label>
-        <button type="button" :disabled="submitting || blocked" @click="recordPayment">保存到账日</button>
+        <button type="button" class="secondary pay-btn" :disabled="submitting || blocked" @click="recordPayment">保存到账日</button>
       </div>
       <div v-if="pending" class="operation pending">
         <strong>{{ pending.side === 'buy' ? '定投' : '减仓' }}待确认 · {{ money(pending.amount) }}</strong>
@@ -527,11 +527,11 @@ function chooseMode(key: typeof modes[number]['key']) {
     </article>
 
     <dialog ref="settings" aria-labelledby="sync-title" @close="tokenInput = ''">
-      <div class="dialog-top">
+      <div class="dialog-bar">
         <h2 id="sync-title">GitHub 编辑授权</h2>
         <button class="icon" type="button" aria-label="关闭设置" @click="settings?.close()"><X :size="18" /></button>
       </div>
-      <p>浏览看板无需授权。记账保存时使用 GitHub Fine-grained PAT，仅勾选 `Caiyingao/fund-quant` 仓库并将 `Contents` 设为 `Read and write`。</p>
+      <p>浏览看板无需授权。记账保存时使用 GitHub Fine-grained PAT，仅勾选 <code>Caiyingao/fund-quant</code> 仓库并将 <code>Contents</code> 设为 <code>Read and write</code>。</p>
       <p><a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">前往 GitHub 创建细粒度令牌 ↗</a></p>
       <label class="token-field">
         <span>当前会话专用令牌</span>
@@ -599,9 +599,7 @@ function chooseMode(key: typeof modes[number]['key']) {
   position: relative;
   isolation: isolate;
   overflow: hidden;
-  background:
-    radial-gradient(circle at 88% 12%, rgba(167, 243, 208, 0.18), transparent 50%),
-    linear-gradient(128deg, #062b24 0%, #0b4a3e 65%, #116452 100%);
+  background: var(--hero-gradient);
 }
 
 .summary-top, .connection, .pool label, .pool .amount-field, .primary, .secondary, .danger,
@@ -891,6 +889,17 @@ input::placeholder {
 
 .operation {
   margin-top: 16px;
+}
+.unpaid-box {
+  padding: 13px 14px;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  margin-bottom: 14px;
+}
+.pay-btn {
+  width: 100%;
+  margin-top: 10px;
 }
 .operation label {
   display: block;

@@ -9,6 +9,11 @@ const field = useTemplateRef<HTMLInputElement>('field')
 const presets = Array.from({ length: 10 }, (_, index) => (index + 1) * 1000)
 const amount = computed(() => parseBudget(input.value))
 const invalid = computed(() => input.value !== '' && amount.value === null)
+const isCustom = computed(() => amount.value !== null && !presets.includes(amount.value))
+
+function formatTier(value: number) {
+  return value === 10000 ? '1万' : `${value / 1000}千`
+}
 
 function editCustom() {
   field.value?.focus()
@@ -19,7 +24,7 @@ function editCustom() {
 <template>
   <div class="budget-input">
     <div class="field">
-      <span aria-hidden="true">¥</span>
+      <span class="yen" aria-hidden="true">¥</span>
       <input
         :id="id"
         ref="field"
@@ -32,40 +37,66 @@ function editCustom() {
         :aria-invalid="invalid"
         :aria-describedby="invalid ? id + '-error' : undefined"
       />
-      <button type="button" class="custom" :aria-controls="id" @click="editCustom">
+      <button
+        type="button"
+        class="custom"
+        :class="{ active: isCustom }"
+        :aria-pressed="isCustom"
+        :aria-controls="id"
+        @click="editCustom"
+      >
         <PencilLine :size="14" aria-hidden="true" />自定义
       </button>
     </div>
+
     <div class="presets" role="group" aria-label="快捷预算金额（元）">
       <button
         v-for="value in presets"
         :key="value"
         type="button"
         class="preset"
+        :aria-label="`预算 ${value} 元`"
         :aria-pressed="amount === value"
         @click="input = String(value)"
-      >¥{{ value }}</button>
+      >
+        {{ formatTier(value) }}
+      </button>
     </div>
-    <p v-if="invalid" :id="id + '-error'" class="error" role="alert">请输入大于 0 的金额，最多保留两位小数。</p>
+
+    <p v-if="invalid" :id="id + '-error'" class="error" role="alert">
+      请输入大于 0 的金额，最多保留两位小数。
+    </p>
   </div>
 </template>
 
 <style scoped>
-.budget-input { container-type: inline-size; }
+.budget-input {
+  container-type: inline-size;
+}
+
 .field {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding-left: 12px;
+  padding: 0 5px 0 12px;
   border: 1px solid var(--line-strong);
-  border-radius: 12px;
+  border-radius: 13px;
   background: var(--surface);
-  font: 700 18px var(--font-num);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
+
 .field:focus-within {
   border-color: var(--brand);
-  box-shadow: 0 0 0 3px rgba(11, 110, 91, 0.12);
+  box-shadow: 0 0 0 3px var(--brand-glow);
 }
+
+.yen {
+  font-family: var(--font-num);
+  font-size: 18px;
+  font-weight: 740;
+  color: var(--ink-secondary);
+}
+
 input {
   flex: 1;
   min-width: 0;
@@ -73,45 +104,92 @@ input {
   border: 0;
   padding: 0;
   background: transparent;
+  font-family: var(--font-num);
+  font-size: 18px;
+  font-weight: 740;
+  color: var(--ink);
   outline: none;
 }
-input::placeholder { font: 400 13px var(--font-sans); color: var(--soft); }
+
+input::placeholder {
+  font: 450 13px var(--font-sans);
+  color: var(--muted);
+}
+
 .custom {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
-  padding: 0 12px;
-  min-height: 44px;
+  padding: 0 11px;
+  min-height: 36px;
+  border-radius: 9px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
   color: var(--brand);
-  font: 650 13px var(--font-sans);
+  font: 660 12.5px var(--font-sans);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
+
+.custom.active {
+  background: var(--brand-soft);
+  border-color: var(--brand);
+  color: var(--brand-dark);
+}
+
 .presets {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 6px;
   margin-top: 9px;
 }
+
 .preset {
-  min-height: 42px;
+  min-height: 40px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--surface);
-  font: 680 14px var(--font-num);
+  font-family: var(--font-num);
+  font-size: 13.5px;
+  font-weight: 680;
   color: var(--ink-secondary);
   white-space: nowrap;
 }
-.preset[aria-pressed='true'] {
-  background: var(--brand);
-  border-color: var(--brand);
-  color: white;
-  box-shadow: 0 3px 8px rgba(11, 110, 91, 0.18);
+
+.preset:hover {
+  border-color: var(--brand-border);
+  color: var(--brand);
 }
-.error { color: #b91c1c; margin-top: 8px; font-size: 12px; }
+
+.preset[aria-pressed='true'] {
+  background: var(--brand-dark);
+  border-color: var(--brand-dark);
+  color: #ffffff;
+  box-shadow: 0 3px 10px rgba(6, 50, 42, 0.22);
+}
+
+.error {
+  color: var(--up);
+  margin-top: 8px;
+  font-size: 12px;
+  font-weight: 560;
+}
+
 @container (max-width: 305px) {
-  .presets { gap: 4px; }
-  .preset { font-size: 12px; }
-  .custom { padding: 0 8px; }
-  input::placeholder { font-size: 12px; }
+  .presets {
+    gap: 4px;
+  }
+  .preset {
+    font-size: 12.5px;
+    min-height: 38px;
+  }
+  .custom {
+    padding: 0 8px;
+    font-size: 12px;
+  }
+  input::placeholder {
+    font-size: 12px;
+  }
 }
 </style>
