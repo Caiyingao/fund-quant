@@ -6,6 +6,8 @@ import { shortNames } from './conditions'
 const props = defineProps<{ arena: Arena; funds: Fund[] }>()
 const live = shallowRef(false)
 const rows = computed(() => live.value ? props.arena.forward.rows : props.arena.rows)
+const rebound = computed(() => props.arena.rebound)
+const formatGain = (value: number | null) => value === null ? '—' : pct(value)
 const breadth = computed(() => props.arena.breadth)
 const current = computed(() => rows.value.find(x => x.name === '现行收盘规则'))
 const controls: Record<string, string> = {
@@ -49,6 +51,39 @@ function diffClass(val: number, base: number) {
       </button>
     </div>
 
+    <div v-if="rebound" class="r-box rebound">
+      <span class="r-kicker">超跌反弹 · {{ arena.day }} 收盘 · 仅模拟</span>
+      <h4 class="r-subtitle">超跌 {{ rebound.latest.filter(f => f.dip).length }} 只 · 止跌 {{ rebound.latest.filter(f => f.turn).length }} 只</h4>
+      <details v-for="f in rebound.latest" :key="f.code" class="r-fold">
+        <summary class="r-fold-sum">
+          {{ shortNames[f.code] }} · {{ f.breadthTurn ? '联动确认' : f.turn ? '初步止跌' : f.dip ? '超跌待止跌' : '未超跌' }}
+        </summary>
+        <p class="r-note">命中 {{ f.hits }}/4 · RSI {{ f.rsi }} · 距 20 日线 {{ pct(f.dev) }} · 距 60 日高点 {{ pct(f.draw) }}</p>
+        <p class="r-note">板块与重仓股{{ f.linked === null ? '数据不足' : f.linked ? '同步回升' : '未同步回升' }} · 历史覆盖 {{ f.covered }}/{{ rebound.sessions }} 日</p>
+      </details>
+      <p class="r-note">低于 20 日线，且 RSI 低于 30、偏离 ≤ −10%、跌破布林下轨、距 60 日高点跌幅 ≥ 20% 中命中两项。高于昨日和三日前净值视为止跌。板块上涨且至少一半有效重仓权重上涨才确认联动。</p>
+      <template v-if="!live">
+        <h4 class="r-subtitle">假设次日买入 · 扣费后平均收益</h4>
+        <p class="r-note">忽略仓位和现金，单基同类信号间隔 {{ rebound.cooldown }} 个交易日。仅统计已到期样本，可能重叠。点开看五基明细。</p>
+        <details v-for="event in rebound.events" :key="event.name" class="r-fold">
+          <summary class="r-fold-sum">{{ event.name }} · {{ event.n }} 次触发</summary>
+          <p v-for="h in event.horizons" :key="h.days" class="r-note">{{ h.days }} 日 {{ formatGain(h.gain) }} · {{ h.n }} 笔中 {{ h.negative }} 笔亏损 · 期间最差 {{ formatGain(h.worst) }}</p>
+          <div class="event-grid"><span>基金</span><span>5 日</span><span>10 日</span><span>20 日</span></div>
+          <div v-for="f in event.byFund" :key="f.code" class="event-grid">
+            <span>{{ shortNames[f.code] }}</span>
+            <span v-for="h in f.horizons" :key="h.days">{{ formatGain(h.gain) }}<br>{{ h.n }} 笔</span>
+          </div>
+        </details>
+        <p class="r-note">下方账户保留原卖出保护。B/C/D 只在对应信号下试探，E 在现行规则上叠加 C。若试探成交为零，账户收益无法证明反弹有效。</p>
+      </template>
+      <template v-else>
+        <h4 class="r-subtitle">独立对照 · {{ rebound.forward.start }} 起</h4>
+        <p class="r-note">{{ rebound.forward.days }} 个净值日 · {{ rebound.forward.missed }} 日未生成计划，同期比较以下五组。</p>
+        <p v-for="r in rebound.forward.rows" :key="r.name" class="r-note">{{ r.name }} · {{ rebound.forward.days > 1 ? pct(r.gain) : '待跨日' }} · 试探 {{ r.probes }} 笔</p>
+      </template>
+    </div>
+
+
     <p class="r-note">
       {{ live ? arena.forward.start : arena.start }} 至 {{ arena.day }}
       <template v-if="live"> · {{ arena.forward.days }} 个净值日，{{ arena.forward.missed }} 日未生成计划</template>
@@ -83,6 +118,10 @@ function diffClass(val: number, base: number) {
       <div class="r-fold-body fold-box">
         <p v-if="r.matched != null" class="r-note">同平均仓位被动收益 {{ pct(r.matched) }} · 超额 {{ r.excess }} 个百分点</p>
         <p v-if="r.timing != null" class="r-note">相对原仓的收益差（百分点）：平均仓位与基准组合 {{ r.exposureEffect }} · 择时 {{ r.timing }} · 基金选择及费用 {{ r.selectionNet }}</p>
+        <template v-if="r.horizons">
+          <p class="r-note">超跌试探成交 {{ r.probes }} 笔 · 以下按本账户全部模拟买入独立计算</p>
+          <p v-for="h in r.horizons" :key="h.days" class="r-note">{{ h.days }} 日均收益 {{ formatGain(h.gain) }} · 到期 {{ h.n }} 笔，亏损 {{ h.negative }} 笔</p>
+        </template>
         <p class="r-note">期末 {{ money(r.value) }} · 最大本金缺口 {{ money(r.loss) }} · 首次达到成本 {{ r.breakEven ?? '未达到' }}</p>
         <p class="r-note">累计买入 {{ money(r.buys) }}（含回款再投） · 成交 {{ r.trades }} 笔 · 费用 {{ money(r.fees) }} · 双边换手 {{ r.turn }}% · 平均仓位 {{ r.usage }}%</p>
         <p v-if="r.stress" class="r-note">相比原仓，T+1 到账、T+3 加双边各千一成本、晚 20 日及晚 40 日起步分别为 {{ r.stress.map(v => signedMoney(v)).join('、') }}。</p>
@@ -150,6 +189,17 @@ function diffClass(val: number, base: number) {
 </template>
 
 <style scoped>
+.rebound { margin-bottom: 14px; }
+.event-grid {
+  display: grid;
+  grid-template-columns: 1.25fr repeat(3, 1fr);
+  font-size: 12px;
+  text-align: right;
+  padding-block: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.event-grid > :first-child { text-align: left; }
+
 .arena-cols {
   grid-template-columns: minmax(0, 1.45fr) minmax(0, 0.9fr) minmax(0, 0.85fr) minmax(0, 1fr);
 }

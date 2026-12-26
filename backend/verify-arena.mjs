@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
+import { signal, eventStudy } from './rebound.mjs'
 
 const source=JSON.parse(readFileSync(process.argv[2] || 'frontend/public/report.json'))
 const dir=mkdtempSync(join(tmpdir(),'contest-'))
@@ -29,6 +30,11 @@ const run=(count,shock=false,partial=false)=>{
 }
 const n=Math.min(...source.funds.map(f=>f.series.length))-5
 const a=run(n)
+// Upgrade the archived pre-experiment ledger without replaying the old accounts.
+const { rebound, ...legacy }=a
+assert.equal(rebound.accounts.length,5)
+writeFileSync(cache,JSON.stringify(legacy))
+assert.deepEqual(a,run(n))
 assert.deepEqual(a,run(n))
 assert.deepEqual(a,run(n,false,true))
 assert.deepEqual(a,run(n,true))
@@ -63,3 +69,30 @@ for (const row of r.review.arena.rows) {
   assert(Math.abs(row.exposureEffect + row.timing + row.selectionNet -
     (row.gain - r.review.arena.rows[0].gain)) < .03)
 }
+
+assert.equal(c.rebound.missed,1)
+assert.equal(c.rebound.log.length,4)
+assert(c.rebound.log[2].orders.every(arr=>arr.length===0))
+assert(c.rebound.accounts.every(s=>s.p.cashPool>=0))
+const rb=r.review.arena.rebound
+assert(rb.simulationOnly && rb.latest.length===5 && rb.events.length===3)
+assert(r.review.arena.rows.filter(x=>x.horizons).length===5)
+for(const event of rb.events){
+  assert.equal(event.byFund.length,5)
+  for(const [k,h] of event.horizons.entries()){
+    assert.equal(event.byFund.reduce((n,x)=>n+x.horizons[k].n,0),h.n)
+    assert(h.negative<=h.n && h.n<=event.n)
+    assert(h.n ? Number.isFinite(h.gain) : h.gain===null)
+  }
+}
+const series=Array.from({length:60},(_,i)=>[i,i<58?100:i===58?60:65])
+assert(signal(series,null).dip && !signal(series,null).turn)
+series[56][1]=60
+assert(signal(series,true).breadthTurn)
+assert(!signal(series,null).breadthTurn && !signal(series,false).breadthTurn)
+const dates=Array.from({length:67},(_,i)=>new Date(Date.UTC(2026,0,i+1)).toISOString().slice(0,10))
+const events=eventStudy(dates.map(()=>[{dip:true}]),dates,dates.map((_,i)=>[i<61?200:100]),['024481'],10)
+assert.equal(events[0].n,1)
+assert.equal(events[0].horizons[0].gain,-1.5) // Flat after next-day fill, only short redemption fee.
+assert.equal(events[0].horizons[1].gain,null)
+console.log('Verified rebound isolation, legacy migration, cooldown, missing links, fees and immature fills')

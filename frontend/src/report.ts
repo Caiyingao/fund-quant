@@ -262,12 +262,25 @@ export interface FrozenSnapshotRecord {
   forward?: (number | null)[]
 }
 
+interface WindowReturn {
+  days: number; n: number; negative: number; gain: number | null; worst: number | null
+}
 interface ContestRow {
+  probes?: number
+  horizons?: WindowReturn[]
   matched?: number; excess?: number; exposureEffect?: number; timing?: number; selectionNet?: number
   name: string; gain: number; dd: number; loss: number; turn: number; buys: number; usage: number
   value: number; fees: number; trades: number; breakEven: string | null; stress?: number[]
 }
 export interface Arena {
+  rebound?: {
+    version: string; simulationOnly: true; sessions: number; cooldown: number
+    latest: { code: string; rsi: number; dev: number; draw: number; hits: number; dip: boolean
+      turn: boolean; linked: boolean | null; breadthTurn: boolean; covered: number }[]
+    events: { name: string; n: number; horizons: WindowReturn[]
+      byFund: { code: string; n: number; horizons: WindowReturn[] }[] }[]
+    forward: { start: string; days: number; missed: number; rows: ContestRow[] }
+  }
   sensitivity?: { key: string; factor: number; gain: number; dd: number; rank: number; trades: number }[]
   coverage: number
   start: string; day: string; rows: ContestRow[]

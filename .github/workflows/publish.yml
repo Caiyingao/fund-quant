@@ -167,6 +167,7 @@ jobs:
           node backend/verify-stage-e.mjs
           node backend/verify-forward.mjs
           if [ "${{ github.event_name }}" != schedule ]; then
+            jq -e '.review.arena.rebound | .simulationOnly == true and (.latest | length) == 5 and (.events | length) == 3 and (.forward.rows | length) == 5' frontend/public/report.json >/dev/null
             node backend/verify-arena.mjs
           fi
       - name: Bind the research summary to the built UI

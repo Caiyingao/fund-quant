@@ -328,7 +328,9 @@ function remind() {
   }
   const result = { outdated, trace: {reportSha, bookSha, pulseSha:digest(report.pulse), parameters:paramHash,
       commit:report.review?.commit}, score:report.review?.score, sources:[...(report.review?.sources ?? []),...localSources],
-    competition: arena && {day:arena.day, forward:arena.forward, breadth:arena.breadth,
+    competition: arena && {day:arena.day,
+    rebound:arena.rebound?.simulationOnly ? {simulationOnly:true,version:arena.rebound.version,latest:arena.rebound.latest}:null,
+    forward:arena.forward, breadth:arena.breadth,
     gates:arena.forecasts.map(f=>({days:f.days,accepted:!!f.values}))}, monitoring: health(report.funds, report.review, report.pulse),
     executionReview: executionReview(report.funds, book).slice(0, 5), strategyVersion: report.strategyVersion ?? baseline, source, bookSource, referenceGroups, stress, cachedNavs: report.cachedNavs ?? [], tailQuality: report.review?.quality,
     researchSummary: report.researchSummary, ma500: report.ma500, scorecard: report.review?.horizons, latestReview: report.review?.daily?.[0], beijing: stamp(now), session: clock.status, tail, generated: report.pulse.generated,

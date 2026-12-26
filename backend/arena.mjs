@@ -1,3 +1,4 @@
+import { variants as reboundModes, signal, outcomes, eventStudy } from './rebound.mjs'
 import rules from '../frontend/src/params.json' with { type: 'json' }
 import { constantExposure } from './strategies.mjs'
 import { commonWindow } from './nav-window.mjs'
@@ -14,6 +15,7 @@ const report = JSON.parse(readFileSync(path))
 const names = { hold:'原仓不动', cash:'等值现金', regular:'不定期等投', ma:'均线', current:'现行收盘规则',
   defense:'动态防守', crowded:'放量防守', parity:'风险平价', hrp:'层次风险平价', bl:'BL 观点配置', cvar:'尾部损失最小', robust:'最差窗口优先',
   panic:'恐慌修复', bottom:'底部企稳', confirm:'趋势确认', strong:'趋势强化' }
+const cohort=['current', ...Object.keys(reboundModes)]
 const round = x => Math.round(x*100)/100
 const sum = xs => xs.reduce((a,b)=>a+b,0)
 const avg = xs => sum(xs)/xs.length
@@ -50,6 +52,8 @@ const tape = dates.map((day,i)=>i<60 ? null : funds.map((f,j)=>{
     mom20Pct:round(100*(nav[i][j]/nav[i-20][j]-1)),locked:false,longMA:{dev100:null,dev250:null},
     triggers:{standMa20Pct:0,cross2060Pct:null}}
 }))
+const signals=tape.map(row=>row?.map(f=>signal(f.series,report.reboundLinks?.[f.code]?.[f.latest])))
+delete report.reboundLinks
 const released = {0:900,9:1600,26:700,39:2400,63:1200,88:1800,119:1400}
 const shares = e=>round(sum(e.lots.map(l=>l.shares)))
 const cost = e=>round(sum(e.lots.map(l=>l.cost)))
@@ -80,6 +84,8 @@ function fill(s,i,lag,stress){
       e.episode={...o.episode,lastNav:buy/count,lastBuyDay:'9999-12-31'}
       s.fees+=fee
       s.buys+=buy
+      s.fills?.push({i,j})
+      if(o.transition?.nextProbe)s.probes=(s.probes??0)+1
       s.turn+=buy
     }else{
       let left=sell, fee=0
@@ -141,7 +147,8 @@ function step(s,i,lag=2,stress=0,plan=true){
       if(count>0)s.orders.push({j,sell:count,transition})
     }
   }
-  if(mode==='current'){
+  if(cohort.includes(mode)){
+    const scale={}
     const rows=decisionInputs(tape[i],{day,rows:[],status:'收盘回放'},p)
     for(const r of rows){
       const h=r.holding,e=p.funds[r.fund.code]
@@ -150,13 +157,30 @@ function step(s,i,lag=2,stress=0,plan=true){
       e.halfDone=e.armed && h.halfDone
       Object.assign(r,r.confirmedAdvice,{isLiveDecision:true})
     }
-    allocateDecisions(rows,p,day)
+    if(mode!=='current'){
+      for(const r of rows){
+        const code=r.fund.code, e=p.funds[code]
+        const candidate=signals[i][codes.indexOf(code)][mode]
+        const probe=candidate && r.state==='LOSS' && r.tone==='wait' &&
+          age >= (e.nextProbe??0) && r.holding.shares>0
+        scale[code]=probe ? .5 : 1
+        if(probe){
+          r.dcaTier='stable'
+          r.tone='add'
+        }else if(mode!=='blend' && r.dcaTier){
+          r.dcaTier=null
+          r.tone='hold'
+        }
+      }
+    }
+    allocateDecisions(rows,p,day,mode==='current'?undefined:scale)
     for(const r of rows){
       const j=codes.indexOf(r.fund.code), id=r.fund.episodeId
       const ep=r.holding.episode.id===id?{...r.holding.episode}:{id,buys:0,addDone:false}
       if(r.dcaTier==='strong')ep.addDone=true
       else ep.buys++
-      order(j,r.verdict==='buy'?r.allocation.suggestedAmount:0,r.verdict==='sell'?r.sellSharesNow:0,ep)
+      order(j,r.verdict==='buy'?r.allocation.suggestedAmount:0,r.verdict==='sell'?r.sellSharesNow:0,ep,
+        scale[r.fund.code]===.5 ? {nextProbe:age+rules.stableCooldownDays}:undefined)
     }
     return
   }
@@ -193,12 +217,13 @@ function step(s,i,lag=2,stress=0,plan=true){
   targets.forEach((x,j)=>{if(Math.abs(x)>=10)order(j,x*scale,-x/nav[i][j],undefined,transitions[j])})
 }
 function stats(s){
-  return {name:names[s.mode],value:round(s.value),gain:round(100*(s.value/s.start-1)),dd:round(s.dd),
+  return {probes:s.probes??0,name:names[s.mode]??reboundModes[s.mode],value:round(s.value),gain:round(100*(s.value/s.start-1)),dd:round(s.dd),
     loss:round(s.loss),fees:round(s.fees),buys:round(s.buys),turn:round(100*s.turn/s.start),
     usage:round(s.usage/s.age),breakEven:s.breakEven??null,trades:s.trades}
 }
-function replay(mode,start,lag,stress){
+function replay(mode,start,lag,stress,measure=false){
   const s=seed(mode,start)
+  if(measure && cohort.includes(mode))s.fills=[]
   let timed = 1, exposure = 0
   for (let i = start; i <= end; i++) {
     step(s, i, lag, stress, i < end)
@@ -207,12 +232,12 @@ function replay(mode,start,lag,stress){
     exposure += fraction
     timed *= 1 + fraction * avg(nav[i+1].map((price, j) => price/nav[i][j] - 1))
   }
-  return {...stats(s), usage:round(100*exposure/(end-start)), timed:round(100*(timed-1))}
+  return {...stats(s), ...(s.fills?{horizons:outcomes(s.fills,dates,nav,codes)}:{}), usage:round(100*exposure/(end-start)), timed:round(100*(timed-1))}
 }
 const variants=[[60,1,0],[60,3,.001],[80,2,0],[100,2,0]]
 const controls=variants.map(args=>replay('hold',...args).value)
-const rows=Object.keys(names).map(mode=>{
-  const r=replay(mode,60,2,0)
+const rows=[...Object.keys(names),...Object.keys(reboundModes)].map(mode=>{
+  const r=replay(mode,60,2,0,true)
   return {...r,stress:variants.map((args,k)=>round(replay(mode,...args).value-controls[k]))}
 })
 const passive = [1]
@@ -250,9 +275,15 @@ const day=dates[end]
 const league=existsSync(file)?JSON.parse(readFileSync(file)) :
   {start:day,accounts:Object.keys(names).map(m=>seed(m,end,true)),log:[],missed:0}
 assert.deepEqual(league.accounts.map(s=>s.mode),Object.keys(names))
-const last=league.log.at(-1)?.day
-assert(!last || last<=day)
-if(last!==day){
+// Separate inception avoids rewriting or backfilling the original league.
+league.rebound ??= {start:day,accounts:cohort.map(mode=>seed(mode,end,true)),log:[],missed:0}
+assert.deepEqual(league.rebound.accounts.map(s=>s.mode),cohort)
+let advanced=false
+for(const group of [league,league.rebound]){
+  const last=group.log.at(-1)?.day
+  assert(!last || last<=day)
+  if(last===day)continue
+  advanced=true
   const first=last?dates.indexOf(last)+1:end
   assert(first>=60,'Missing league NAV history')
   for(let i=first;i<=end;i++){
@@ -260,20 +291,28 @@ if(last!==day){
     const stamp=process.env.GITHUB_ACTIONS && !process.argv[2]
       ? new Date(Date.now()+28800000).toISOString() : report.pulse.generated
     const active=i===end && report.funds.every(f=>f.latest===day) && funds.every(f=>f.forDay+'T15:00'>stamp.slice(0,16))
-    for(const s of league.accounts){
+    for(const s of group.accounts){
       if(s.forDay!==dates[i])s.orders=[]
       step(s,i,2,0,active)
       s.forDay=active?funds[0].forDay:null
     }
-    if(!active)league.missed++
-    league.log.push({day:dates[i],active,values:league.accounts.map(s=>round(s.value)),orders:league.accounts.map(s=>s.orders)})
+    if(!active)group.missed++
+    group.log.push({day:dates[i],active,values:group.accounts.map(s=>round(s.value)),orders:group.accounts.map(s=>s.orders)})
   }
+}
+if(advanced){
   writeFileSync(file,JSON.stringify(league))
   if(process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT,'advanced=yes\n')
 }
 const coverage=dates.slice(60,-1).filter(d=>Number.isFinite(report.volumeHeat?.[d])).length
 delete report.volumeHeat
-report.review.arena={sensitivity,coverage,start:dates[60],day,rows,forecasts,breadth:report.breadth??null,
+const rebound={version:'rebound-v1',simulationOnly:true,
+  events:eventStudy(signals,dates,nav,codes,rules.stableCooldownDays),
+  latest:codes.map((code,j)=>({code,...signals[end][j],
+    covered:signals.slice(60,end).filter(row=>row[j].linked!==null).length})),
+  cooldown:rules.stableCooldownDays,sessions:end-60,forward:{start:league.rebound.start,days:league.rebound.log.length,
+    missed:league.rebound.missed,rows:league.rebound.accounts.map(stats)}}
+report.review.arena={rebound,sensitivity,coverage,start:dates[60],day,rows,forecasts,breadth:report.breadth??null,
   forward:{start:league.start,days:league.log.length,missed:league.missed,rows:league.accounts.map(stats)}}
 delete report.breadth
 writeFileSync(path,JSON.stringify(report))

@@ -695,6 +695,24 @@ def mark_valuation(item, fund, model, prices, ticks, now, session):
         item["valuation"] = dict(move=mark["estMove"], asOf=mark["asOf"], expires=mark["expires"])
 
 
+def rebound_links(funds, quarters, prices, volumes):
+    """Close-only, trailing sector proxy and holdings available as of each day."""
+    links = {}
+    for fund in funds:
+        code, series = fund["code"], fund["series"]
+        links[code] = {}
+        for i in range(60, len(series)):
+            day = series[i][0]
+            risk = risk_layers(code, series[i-60:i+1], quarters, prices, volumes)
+            if not risk["sector"] or risk["breadth"] is None:
+                continue
+            proxy = prices[risk["sector"]["symbol"]]
+            positive = sum(stock["weight"] for stock in risk["stocks"] if stock["change"] > 0)
+            valid = sum(stock["weight"] for stock in risk["stocks"])
+            links[code][day] = bool(proxy[day] > proxy[series[i-1][0]] and positive >= valid / 2)
+    return links
+
+
 def local_tail(report, clock=lambda: datetime.now(TZ), fetch=quotes):
     """Read-only independent quote refresh. Never update the official frozen cohort."""
     now = clock()
@@ -904,6 +922,7 @@ def publish():
                 if math.isfinite(ratio):
                     heat.setdefault(days[k], []).append(float(ratio))
         report["volumeHeat"] = {d: round(float(np.median(v)), 3) for d, v in heat.items() if len(v) >= 3}
+        report["reboundLinks"] = rebound_links(funds, quarters_map, prices, volumes)
         snapshot = breadth(last, quarters_map, prices, volumes)
         report["breadth"] = snapshot
     except (ValueError, TypeError, KeyError, IndexError) as exc:
