@@ -34,6 +34,9 @@ def update(path: Path | None, observations, day):
         bad = status in ('失败', '覆盖不足', '数据冲突', '日历待更新')
         if status in ('成功', '备用已核验', '休市', '半日市'):
             failures, failed = 0, None
+        elif status == '待披露' and failed == period:
+            # Discard a premature failure for this same date, including legacy runs.
+            failures, failed = max(0, failures - 1), None
         elif bad and failed != period:
             failures, failed = failures + 1, period
         alert = bad and (failures >= 3 or status in ('数据冲突','日历待更新'))

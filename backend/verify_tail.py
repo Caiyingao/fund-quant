@@ -233,3 +233,10 @@ with patch('intraday._history_qq_proxy',old_bars), patch('intraday._history_tenc
     assert history('sh515880',volumes=vol,expected=day)=={day:101} and vol['sh515880']=={day:2}
     assert history('hk00700',volumes=vol,expected=previous)=={previous:100}
 print('Verified delayed daily bars retry with same-source volume')
+with TemporaryDirectory() as folder:
+    cache=Path(folder)/'health.json'
+    cache.write_text(json.dumps({'沪深融资':dict(checked='2026-12-26', failures=6)}))
+    for hour,status,count in [('2026-12-26T12:00','待披露',0),('2026-12-28T09:31','失败',1),('2026-12-28T10:00','失败',1)]:
+        obs = margin_observation('2026-12-25',datetime.fromisoformat(hour),opendate,None,pending)
+        row = update(cache,{'沪深融资':obs},hour[:10])[0]
+        assert row['status']==status and row['failures']==count
