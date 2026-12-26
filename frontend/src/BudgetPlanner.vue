@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue'
 import { ChevronRight, Calculator, Sparkles } from '@lucide/vue'
+import { ladderLimits, priceZone } from './zones'
 import { budgetRule } from './ruleText'
 import BudgetAmount from './BudgetAmount.vue'
 import { parseBudget, planBuys, type DecisionRow, type Market } from './conditions'
@@ -22,6 +23,28 @@ defineEmits<{ select: [code: string] }>()
 const input = shallowRef('')
 const limit = computed(() => parseBudget(input.value))
 const plan = computed(() => limit.value === null ? null : planBuys(props.rows, props.portfolio, props.market, limit.value))
+const ladders = computed(() => {
+  const trial = plan.value
+  if (!trial || trial.blocked) return []
+  const cost = props.rows.reduce((sum, r) => sum + r.holding.cost, 0)
+  return props.rows.map(r => {
+    const entry = props.portfolio.funds[r.fund.code]
+    const eligible = entry && !entry.pending && r.holding.shares > 0 && r.holding.cost > 0 &&
+      r.fund.forDay >= props.market.day && (trial.preview || (r.isLiveDecision && r.verdict !== 'pending')) &&
+      !['sell','reduce','pause'].includes((trial.preview ? r.confirmedAdvice : r).tone)
+    const cap = eligible ? Math.min(trial.remaining, trial.ceiling - trial.total) : 0
+    const zone = priceZone(r)
+    const limits = ladderLimits(r, cost, trial.cashPool, cap)
+    const advice = trial.preview ? r.confirmedAdvice : r
+    const loss = advice.state === 'LOSS'
+    const allocated = trial.items.some(i => i.code === r.fund.code && i.amount > 0)
+    return { name:r.name,
+      probe: loss && zone && !zone.cooldown && !allocated ? limits.probe : 0,
+      stable: loss && zone && !zone.stableUsed && !zone.cooldown && !allocated ? limits.stable : 0,
+      strong: zone && !zone.strongUsed && !allocated && (loss || advice.dcaTier === 'strong') ? limits.strong : 0 }
+
+  })
+})
 const allocatorPlans = computed(() => limit.value === null ? [] : compareAllocators(props.rows, props.portfolio, props.market, limit.value))
 const extremeStress = computed(() => {
   if (!props.rows.length) return null
@@ -88,6 +111,16 @@ const dates = computed(() => [...new Set(props.rows.map(r => r.fund.latest))].jo
         试算后，{{ grouped.groups[0].name }}同向组占 {{ grouped.groups[0].after }}%，组内同跌 5% 约冲击 {{ money(grouped.groups[0].shockLoss) }}。
       </p>
 
+      <details v-if="ladders.length" class="r-fold">
+        <summary class="r-fold-sum">阶梯试算 · 如果下一档达标</summary>
+        <div class="r-fold-body">
+          <p class="r-note">按剩余额度单独试算每只、每档上限（元）。止跌和联动共用一次模拟试探，不累加。高波动时额度减半。已分配的基金不重复试算。</p>
+          <div class="r-tbl-row r-cols-4"><b>基金</b><span>模拟试探</span><span>企稳</span><span>转强</span></div>
+          <div v-for="item in ladders" :key="item.name" class="r-tbl-row r-cols-4">
+            <b>{{ item.name.slice(0,2) }}</b><span>{{ item.probe }}</span><span>{{ item.stable }}</span><span>{{ item.strong }}</span>
+          </div>
+        </div>
+      </details>
       <div v-if="!plan.blocked" class="choices">
         <button
           v-for="(item, i) in plan.items"

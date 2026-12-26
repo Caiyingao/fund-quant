@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path'
 import assert from 'node:assert/strict'
 import { market, buildAllDecisions, parsePortfolio, validateReport } from './engine.mjs'
 import { codes } from './strategies.mjs'
+import { priceZone } from '../frontend/src/zones.ts'
 import { observe, referenceRisk, historicalStress } from '../frontend/src/portfolioRisk.ts'
 import { health, executionReview } from '../frontend/src/forward.ts'
 import { classify, defenseReview } from '../frontend/src/defense.ts'
@@ -341,7 +342,7 @@ function remind() {
       basketState: defense ? classify(defense.now) : null, defense: defense?.now, similarCount: defense?.matches.length },
     funds: rows.map(r => {
       const h = r.holding, s = r.snapshot
-      return { code: r.fund.code, evidence: report.review?.evidence?.[r.fund.code], reference: r.guide, dayView: r.dayView,
+      return { code: r.fund.code, zone: priceZone(r, arena), evidence: report.review?.evidence?.[r.fund.code], reference: r.guide, dayView: r.dayView,
         latest: r.fund.latest, forDay: r.fund.forDay, verdict: r.verdict,
         label: r.verdictLabel, reason: r.reason, hint: r.plainHint, state: r.state, amount: h.amount,
         netReturnPct: h.netReturnPct, breakevenPct: h.breakevenPct, buy: r.allocation.suggestedAmount,

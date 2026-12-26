@@ -15,6 +15,8 @@ import {
 } from '@lucide/vue'
 import { type Evidence, type Ma500, colors, price, pct, money, signedMoney } from './report'
 import type { DecisionRow, Market } from './conditions'
+import PriceBand from './PriceBand.vue'
+import type { Zone } from './zones'
 import RiskPanel from './RiskPanel.vue'
 
 const FundChart = defineAsyncComponent(() => import('./FundChart.vue'))
@@ -40,6 +42,7 @@ const props = defineProps<{
   ma500?: Ma500 | null
   evidence?: Evidence
   row: DecisionRow
+  zone: Zone
   market: Market
   expired: boolean
   inSheet?: boolean
@@ -278,6 +281,7 @@ const chartKeys = computed(() => {
         </p>
       </section>
 
+      <PriceBand :zone="zone" :row="row" />
       <!-- Real Holding Strip -->
       <section class="holding-box">
         <div class="holding-head">

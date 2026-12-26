@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { ChevronRight, Shield } from '@lucide/vue'
 import { money, pct, signedMoney } from './report'
+import PriceBand from './PriceBand.vue'
+import type { ZoneMap } from './zones'
 import type { DecisionRow } from './conditions'
 
-defineProps<{ rows: DecisionRow[]; code: string }>()
+defineProps<{ rows: DecisionRow[]; code: string; bands: ZoneMap }>()
 defineEmits<{ select: [code: string] }>()
 </script>
 
@@ -74,6 +76,7 @@ defineEmits<{ select: [code: string] }>()
           </div>
         </div>
 
+        <PriceBand compact :row="row" :zone="bands[row.fund.code]" />
         <!-- Bottom Row: Signal Explanation & Chevron -->
         <div class="fc-foot">
           <span class="fc-hint">

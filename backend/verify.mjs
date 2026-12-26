@@ -105,3 +105,30 @@ data[0].hot = null
 data[1].flags[2] = null
 assert.deepEqual(allowed().map(t => t.buy), [false, false, true, true, true])
 console.log('Verified per-fund evaluation, deduplication, missing inputs and risk recovery')
+
+import { closeSignal, ladderLimits, priceZone } from '../frontend/src/zones.ts'
+const zoneRows = evaluate(report, report.portfolio, now).rows
+assert.equal(zoneRows.length, 5)
+for (const row of zoneRows) {
+  const saved = structuredClone(row)
+  const z = priceZone(row)
+  assert(z && z.index >= 0 && z.index <= 4)
+  const prev = row.fund.series.slice(-59).map(v => v[1])
+  assert(closeSignal([...prev,z.low.value]).dip)
+  assert(!closeSignal([...prev,z.low.value+0.0001]).dip)
+  assert(Math.abs(z.ma.change - 100*(prev.slice(-19).reduce((a,b)=>a+b,0)/19/row.nav-1))<0.006)
+  assert.deepEqual(ladderLimits(row, 1e6, 10000, 0),{probe:0,stable:0,strong:0})
+  assert.deepEqual(ladderLimits(row, row.holding.cost, 10000, 3000),{probe:0,stable:0,strong:0})
+  assert.deepEqual(row, saved)
+  const sample = structuredClone(row)
+  sample.holding.episode.lastBuyDay = sample.fund.forDay
+  assert(priceZone(sample).cooldown > 0)
+  Object.assign(sample.holding,{cost:100,netValue:120,shares:100,netProfit:20,peakProfit:30,halfDone:false})
+  sample.confirmedAdvice.state='ARMED'
+  assert(Math.abs(priceZone(sample).protect.half.value - sample.nav*115/120)<0.0001)
+  sample.holding.shares=0
+  assert.equal(priceZone(sample).protect,null)
+  sample.fund.series=sample.fund.series.slice(-10)
+  assert.equal(priceZone(sample),null)
+}
+console.log('Verified five price bands, adjacent NAV ticks, cooldown, protection and simulation isolation')

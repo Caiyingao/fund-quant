@@ -14,6 +14,7 @@ import {
   Wallet,
   X,
 } from '@lucide/vue'
+import { priceZone } from './zones'
 import { useReport } from './report'
 import { usePortfolio, VERIFY_MS } from './portfolio'
 import { buildAllDecisions, market, shortNames } from './conditions'
@@ -47,6 +48,8 @@ const overview = computed(() => market(data.value?.pulse, now.value, error.value
 const rows = computed(() => data.value && holdings.value
   ? buildAllDecisions(data.value.funds, overview.value, holdings.value, data.value.review)
   : [])
+const bands = computed(() => Object.fromEntries(rows.value.map(row =>
+  [row.fund.code, priceZone(row, data.value?.review?.arena)])))
 const chosen = computed(() => rows.value.find(row => row.fund.code === current.value?.code) ?? rows.value[0])
 const guide = useTemplateRef<HTMLDialogElement>('guide')
 const detail = useTemplateRef<HTMLElement>('detail')
@@ -390,6 +393,7 @@ onUnmounted(() => {
     <div v-else-if="data && chosen" class="layout view-enter">
       <aside class="left-stack">
         <PulsePanel
+          :bands="bands"
           :pulse="data.pulse"
           :cached-navs="data.cachedNavs"
           :rows="rows"
@@ -410,13 +414,14 @@ onUnmounted(() => {
           />
         </div>
 
-        <FundList :rows="rows" :code="chosen.fund.code" @select="choose" />
+        <FundList :bands="bands" :rows="rows" :code="chosen.fund.code" @select="choose" />
       </aside>
 
       <!-- Desktop Inline Detail Column -->
       <div v-if="!isMobile" id="fund-detail" ref="detail" tabindex="-1">
         <FundDetail
           :row="chosen"
+          :zone="bands[chosen.fund.code]"
           :ma500="data.ma500"
           :evidence="data.review?.evidence?.[chosen.fund.code]"
           :market="overview"
@@ -478,6 +483,7 @@ onUnmounted(() => {
       <div ref="sheetScroller" class="sheet-body">
         <FundDetail
           :row="chosen"
+          :zone="bands[chosen.fund.code]"
           :ma500="data.ma500"
           :evidence="data.review?.evidence?.[chosen.fund.code]"
           :market="overview"

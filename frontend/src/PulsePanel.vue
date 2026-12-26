@@ -2,9 +2,11 @@
 import { computed } from 'vue'
 import { Clock3, ShieldCheck, SlidersHorizontal } from '@lucide/vue'
 import { money, pct, signedMoney, type Pulse } from './report'
+import type { ZoneMap } from './zones'
 import type { DecisionRow, Market } from './conditions'
 
 const props = defineProps<{
+  bands: ZoneMap
   rows: DecisionRow[]
   market: Market
   cashPool: number
@@ -67,7 +69,11 @@ const summary = computed(() => {
     totalRet,
     estDayProfit, estimated, closed, covered: marked.length, held: invested.length,
     actions,
-    headline,
+    headline, onlyReference,
+    buyTotal: buyRows.reduce((sum,r) => sum + r.allocation.suggestedAmount, 0),
+    dips: rows.filter(r => props.bands[r.fund.code]?.signal.dip).length,
+    turns: rows.filter(r => props.bands[r.fund.code]?.signal.turn).length,
+    coveredZones: rows.filter(r => props.bands[r.fund.code]).length,
     nextLook,
     segments: rows
       .filter(r => r.holding.amount > 0 && totalAmount > 0)
@@ -113,6 +119,27 @@ const timing = computed(() => {
         </button>
       </div>
 
+      <!-- Glass Decision Summary Box -->
+      <div class="decision-glass">
+        <div class="dg-head">
+          <div class="action-meta">
+            <span>{{ market.status }} · {{ summary.onlyReference ? '操作参考' : '今日操作' }}</span>
+            <b v-if="!summary.onlyReference">合计加仓 {{ money(summary.buyTotal) }}</b>
+          </div>
+          <h1>{{ summary.headline }}</h1>
+          <p v-if="summary.coveredZones === rows.length" class="zone-count">净值观察 · {{ summary.dips }} 只超跌 / {{ summary.turns }} 只止跌 · 仅模拟</p>
+          <p class="next-look">{{ summary.nextLook }}</p>
+          <p v-if="market.live.length" class="next-look">{{ timing }}</p>
+        </div>
+
+        <div v-if="summary.actions.length" class="action-lines">
+          <div v-for="r in summary.actions" :key="r.fund.code" class="action-item">
+            <b>{{ r.name }}</b>
+            <span>{{ r.verdict === 'sell' ? '减仓 ' + r.sellSharesNow.toFixed(2) + ' 份' : '加仓 ' + money(r.allocation.suggestedAmount) }}</span>
+          </div>
+        </div>
+      </div>
+
       <!-- Primary Wealth Numbers -->
       <div class="wealth-row">
         <div class="wealth-primary">
@@ -137,22 +164,6 @@ const timing = computed(() => {
           <div v-else-if="summary.covered" class="wm-item">
             <span>今日估值覆盖</span>
             <b>{{ summary.covered }}/{{ summary.held }} 只</b>
-          </div>
-        </div>
-      </div>
-
-      <!-- Glass Decision Summary Box -->
-      <div class="decision-glass">
-        <div class="dg-head">
-          <h1>{{ summary.headline }}</h1>
-          <p class="next-look">{{ summary.nextLook }}</p>
-          <p v-if="market.live.length" class="next-look">{{ timing }}</p>
-        </div>
-
-        <div v-if="summary.actions.length" class="action-lines">
-          <div v-for="r in summary.actions" :key="r.fund.code" class="action-item">
-            <b>{{ r.name }}</b>
-            <span>{{ r.verdict === 'sell' ? '减仓 ' + r.sellSharesNow.toFixed(2) + ' 份' : '加仓 ' + money(r.allocation.suggestedAmount) }}</span>
           </div>
         </div>
       </div>
@@ -321,7 +332,10 @@ const timing = computed(() => {
   color: #6ee7b7 !important;
 }
 
+.action-meta { display:flex; flex-wrap:wrap; gap:4px; justify-content:space-between; font-size:12px; color:#a6f3da; margin-bottom:6px }
+.zone-count { font-size:12px; margin:6px 0 2px; color:#c1efe1 }
 .decision-glass {
+  margin-top:12px;
   padding: 13px 14px;
   border-radius: 16px;
   background: rgba(4, 28, 24, 0.36);
@@ -330,7 +344,7 @@ const timing = computed(() => {
 }
 
 h1 {
-  font-size: clamp(16.5px, 4.4vw, 18.5px);
+  font-size: clamp(19px, 5.4vw, 23px);
   font-weight: 720;
   line-height: 1.32;
   letter-spacing: -0.015em;

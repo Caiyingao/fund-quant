@@ -1,23 +1,11 @@
+import { closeSignal } from '../frontend/src/zones.ts'
 // Experimental, close-only. Signals never read future NAVs or the personal book.
 import { lotFeeRate } from './engine.mjs'
 export const variants = { dip:'B 超跌', turn:'C 止跌', breadthTurn:'D 联动', blend:'E 左右结合' }
-const round = n => Math.round(n*100)/100
 const mean = xs => xs.reduce((a,b)=>a+b,0)/xs.length
-
+const round = n => Math.round(n*100)/100
 export function signal(series, confirmation) {
-  const prices=series.slice(-60).map(row=>row[1])
-  const price=prices.at(-1), window=prices.slice(-20), ma=mean(window)
-  const changes=prices.slice(-14).map((p,i)=>p-prices[prices.length-15+i])
-  const total=changes.reduce((n,x)=>n+Math.abs(x),0)
-  const rsi=total ? 100*changes.reduce((n,x)=>n+Math.max(0,x),0)/total : 50
-  const dev=100*(price/ma-1), draw=100*(price/Math.max(...prices)-1)
-  const low=ma-2*Math.sqrt(mean(window.map(x=>(x-ma)**2)))
-  const hits=[rsi<30,dev<=-10,price<low,draw<=-20].filter(Boolean).length
-  const dip=hits>=2 && price<ma
-  const turn=dip && price>prices.at(-2) && price>prices.at(-4)
-  const linked=typeof confirmation==='boolean'?confirmation:null
-  return {rsi:round(rsi),dev:round(dev),draw:round(draw),hits,dip,turn,linked,
-    breadthTurn:turn && linked===true,blend:turn}
+  return closeSignal(series.slice(-60).map(row=>row[1]), confirmation)
 }
 
 // Mark each actual simulated purchase at the horizon, independently of portfolio exits.
