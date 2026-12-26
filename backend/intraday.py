@@ -695,6 +695,11 @@ def mark_valuation(item, fund, model, prices, ticks, now, session):
         item["valuation"] = dict(move=mark["estMove"], asOf=mark["asOf"], expires=mark["expires"])
 
 
+def recent_bars(streams, count=160):
+    return {symbol: {day: bars[day] for day in sorted(bars)[-count:]}
+            for symbol, bars in streams.items()}
+
+
 def rebound_links(funds, quarters, prices, volumes):
     """Close-only, trailing sector proxy and holdings available as of each day."""
     links = {}
@@ -801,9 +806,13 @@ def publish():
     )
     all_symbols = list(BASKET) + stock_symbols
     fetched_at = datetime.now(TZ)
-    volumes = {}
+    # One request per stream. Only the research cohort needs the full NAV window.
+    research_volumes = {}
+    depth = max(160, max(len(f["series"]) for f in funds) + 30)
     with ThreadPoolExecutor(max_workers=3) as pool:
-        prices = dict(zip(all_symbols, pool.map(lambda sym: history(sym, volumes=volumes), all_symbols)))
+        streams = pool.map(lambda sym: history(sym, limit=depth, volumes=research_volumes), all_symbols)
+        research_prices = dict(zip(all_symbols, streams))
+    prices, volumes = recent_bars(research_prices), recent_bars(research_volumes)
 
     # Repeated intraday refreshes reuse the reference from the same official NAV report.
     last = min(f["latest"] for f in funds)
@@ -922,7 +931,7 @@ def publish():
                 if math.isfinite(ratio):
                     heat.setdefault(days[k], []).append(float(ratio))
         report["volumeHeat"] = {d: round(float(np.median(v)), 3) for d, v in heat.items() if len(v) >= 3}
-        report["reboundLinks"] = rebound_links(funds, quarters_map, prices, volumes)
+        report["reboundLinks"] = rebound_links(funds, quarters_map, research_prices, research_volumes)
         snapshot = breadth(last, quarters_map, prices, volumes)
         report["breadth"] = snapshot
     except (ValueError, TypeError, KeyError, IndexError) as exc:
