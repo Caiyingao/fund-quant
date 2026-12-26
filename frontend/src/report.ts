@@ -290,7 +290,9 @@ export interface Arena {
   forward: { start: string; days: number; missed: number; rows: ContestRow[] }
 }
 export interface SignalReview {
-  sources?: { name: string; latest: string | null; success: string | null; failures: number; status: string; alert: boolean }[]
+  sources?: { name: string; latest: string | null; success: string | null; failures: number; status: string; alert: boolean
+    via?: string | null; due?: string | null; total?: number; covered?: number
+    missing?: string[]; recovered?: string[]; affected?: string[] }[]
   derivatives?: { day: string; contract?: string; basis?: number; near?: string; nearBasis?: number; roll?: boolean; margin?: number }
   score?: {
     version: string; parameters: string; sourceDates?: Record<string, string | null>; pairedEnd?: string; dailyEnd: string; minuteEnd: string; expected: number; forwardSessions: number

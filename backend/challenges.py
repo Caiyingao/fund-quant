@@ -133,20 +133,80 @@ def cffex_dominant_close(day, product='IF', timeout=6, details=None):
     return (best[2], best[3]) if best else None
 
 
+def margin_json(url, params, referer):
+    import time
+    for attempt in range(2):
+        try:
+            response = requests.get(url, params=params, headers={**CFFEX_HEADERS, 'Referer':referer}, timeout=4)
+            response.raise_for_status()
+            return response.json()
+        except requests.RequestException as exc:
+            if attempt or (exc.response is not None and exc.response.status_code not in (429, 502, 503, 504)):
+                raise
+            time.sleep(1)
+
+
+def exchange_balance(market, day):
+    if market == '007':
+        ymd = day.replace('-', '')
+        data = margin_json('https://query.sse.com.cn/marketdata/tradedata/queryMargin.do',
+                           dict(isPagination='false',beginDate=ymd,endDate=ymd,tabType=''),
+                           'https://www.sse.com.cn/')
+        rows = data['pageHelp']['data']
+        # SSE sometimes returns yesterday's totals with zero turnover before publication.
+        if len(rows) == 1 and rows[0]['opDate'] == ymd and not rows[0].get('stockCode') and float(rows[0]['rzmre']) > 0:
+            return float(rows[0]['rzye']) / 1e8
+    else:
+        data = margin_json('https://www.szse.cn/api/report/ShowReport/data',
+                           dict(SHOWTYPE='JSON', CATALOGID='1837_xxpl', TABKEY='tab1', txtDate=day),
+                           'https://www.szse.cn/')[0]
+        if data['metadata']['subname'] == day and len(data['data']) == 1:
+            return float(str(data['data'][0]['jrrzye']).replace(',', ''))  # 亿元, 2 decimals
+    return None
+
+
+def margin_balance(day, info):
+    from concurrent.futures import ThreadPoolExecutor
+    markets = ('007','001')
+    balances, official = {}, {}
+    errors = (requests.RequestException, KeyError, IndexError, TypeError, ValueError)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = {m:pool.submit(exchange_balance, m, day) for m in markets}
+        try:
+            data = margin_json('https://datacenter-web.eastmoney.com/api/data/v1/get',
+                               dict(reportName='RPTA_WEB_RZRQ_LSSH', columns='ALL', pageSize=40,
+                                    sortColumns='DIM_DATE', sortTypes=-1), 'https://data.eastmoney.com/')['result']['data']
+            balances = {r['SCDM']:float(r['RZYE'])/1e8 for r in data if r['DIM_DATE'][:10]==day and r['SCDM'] in markets}
+            complete = [d for d in {r['DIM_DATE'][:10] for r in data} if d <= day and
+                        set(markets) <= {r['SCDM'] for r in data if r['DIM_DATE'][:10]==d and float(r['RZYE'])>0}]
+            if complete:
+                info['marginLatest'] = max(complete)
+                info['pendingMargin'] = max(complete)<day
+        except errors:
+            balances = {}
+        for m,job in jobs.items():
+            try:
+                v = job.result()
+                if v is not None and 0 < v < 1e6:
+                    official[m] = v
+            except errors:
+                continue
+    balances = {m:v for m,v in balances.items() if 0 < v < 1e6}
+    if any(abs(balances[m]-official[m]) >= (.01 if m == '001' else .0000001) for m in balances.keys() & official.keys()):
+        info['marginConflict'] = True
+        return None
+    if len(balances)==2:
+        info['marginSource'] = '东财与沪深交易所' if len(official)==2 else '东财'
+        return round(sum(balances.values()),1)
+    if len(official)==2:
+        info.update(marginSource='沪深交易所', marginLatest=day, pendingMargin=False)
+        return round(sum(official.values()),1)
+    return None
+
+
 def external(day, spot, details=None):
-    margin, basis = None, None
-    try:
-        response = requests.get('https://datacenter-web.eastmoney.com/api/data/v1/get',
-                                params=dict(reportName='RPTA_WEB_RZRQ_LSSH', columns='ALL',
-                                            pageSize=40, sortColumns='DIM_DATE', sortTypes=-1), timeout=4)
-        data = response.json()['result']['data']
-        if details is not None and data and max(r['DIM_DATE'][:10] for r in data) < day:
-            details['pendingMargin'] = True
-        balances = {r['SCDM']: float(r['RZYE']) for r in data if r['DIM_DATE'][:10] == day}
-        if all(0 < balances.get(k, 0) < 1e14 for k in ('001', '007')):
-            margin = round((balances['001'] + balances['007']) / 1e8, 1)
-    except (requests.RequestException, KeyError, TypeError, ValueError):
-        pass
+    margin = margin_balance(day, details if details is not None else {})
+    basis = None
     if spot and spot > 0:
         try:
             dominant = cffex_dominant_close(day, 'IF', timeout=6, details=details)

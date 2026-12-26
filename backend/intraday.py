@@ -15,6 +15,7 @@ import requests
 from xalpha.cons import opendate
 
 from ma500 import INDEXES, reference
+from source_health import HK_HALF, hk_session, margin_observation
 from models import evaluate_implied_exposures, evaluate_manager_drift
 from risk import PROXIES, risk_layers
 from report import FUNDS, ROOT, TZ, parse_iso_date
@@ -249,21 +250,30 @@ def benchmark_history(symbol, extended=False):
 FEED_DATES = {}
 
 
-def history(symbol, session=None, limit=160, volumes=None):
+def history(symbol, session=None, limit=160, volumes=None, expected=None):
     client = session or requests
     last_err = None
+    best, best_day, best_volume = {}, '', {}
     for fetcher in (_history_qq_proxy, _history_tencent, _history_eastmoney):
         try:
-            result = fetcher(symbol, client, limit, volumes)
+            current = {} if volumes is not None else None
+            result = fetcher(symbol, client, limit, current)
             if not result:
                 raise ValueError('行情为空')
-            FEED_DATES.setdefault(fetcher.__name__, {})[symbol] = max(result)
-            return result
+            stamp = max(result)
+            FEED_DATES.setdefault(fetcher.__name__, {})[symbol] = stamp
+            if stamp > best_day:
+                best, best_day, best_volume = result, stamp, current
+            if not expected or stamp >= expected:
+                break
         except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as err:
             FEED_DATES.setdefault(fetcher.__name__, {})[symbol] = None
             last_err = err
-    print(symbol, "三源日线不可用", type(last_err).__name__)
-    return {}
+    if not best:
+        print(symbol, "三源日线不可用", type(last_err).__name__)
+    elif volumes is not None:
+        volumes.update(best_volume)
+    return best
 
 
 def parse_stamp(raw_stamp):
@@ -303,6 +313,63 @@ def quote_batch(symbols):
             except (ValueError, IndexError):
                 continue
     return result, False
+
+
+def east_quotes(symbols):
+    """Independent whole-snapshot fallback. Do not splice vendors or infer timestamps."""
+    keys = {to_eastmoney_secid(s):s for s in symbols if s.startswith(('hk','sh','sz'))}
+    if not keys:
+        return {}
+    result = {}
+    try:
+        r = requests.get('https://push2.eastmoney.com/api/qt/ulist.np/get',
+                         params={'fields':'f12,f13,f2,f18,f124,f3','secids':','.join(keys),'fltt':2},
+                         headers=HEADERS, timeout=4)
+        r.raise_for_status()
+        rows = r.json()['data']['diff']
+        if not isinstance(rows, list):
+            return {}
+    except (requests.RequestException, KeyError, TypeError, ValueError):
+        return {}
+    for row in rows:
+        try:
+            sym = keys[f"{row['f13']}.{row['f12']}"]
+            stamp = datetime.fromtimestamp(int(row['f124']), TZ)
+            price, prev = float(row['f2']), float(row['f18'])
+            if not (0 < price < 1e7 and 0 < prev < 1e7):
+                continue
+            move = (price/prev-1)*100
+            lo, hi = (-60,100) if sym.startswith('hk') else (-21,21)
+            if lo <= move <= hi and abs(move-float(row['f3'])) <= .1:
+                result[sym] = (stamp, move, prev)
+        except (ValueError, KeyError, TypeError, OverflowError, OSError):
+            continue
+    return result
+
+
+def quote_backup(primary, models, now, fetch=east_quotes, clock=lambda: datetime.now(TZ), closes=None):
+    active = window(now)
+    if active not in ('尾盘','盘中') or now.strftime('%H:%M:%S') >= '14:49:50':
+        return primary, now, None
+    required = {s for m in models.values() if m for s in m['symbols']}
+    required.update(s for m in models.values() if m and m['useHybrid'] for s,_ in m['top10'])
+
+    def quality(batch, at):
+        valid = {s for s,t in batch.items() if 0 <= (at-t[0]).total_seconds() <= 180 and
+                 (active != '尾盘' or t[0].strftime('%H:%M') >= '14:45')}
+        return {code for code,m in models.items() if m and valid.issuperset(m['symbols']) and
+                (closes is None or all(batch[s][2] > 0 and abs(closes.get(s,0)/batch[s][2]-1)<=.005 for s in m['symbols'])) and
+                (not m['useHybrid'] or sum(w for s,w in m['top10'] if s in valid) >= m['top10WeightSum']*.45)}
+
+    if len(quality(primary, now)) == sum(bool(m) for m in models.values()):
+        return primary, now, None
+    backup = fetch(sorted(required))
+    at = clock()
+    if window(at) != active or not quality(backup, at) > quality(primary, at):
+        return primary, at, {}
+    fresh = {s:t for s,t in backup.items() if 0 <= (at-t[0]).total_seconds() <= 180
+             and (active != '尾盘' or t[0].strftime('%H:%M') >= '14:45')}
+    return fresh, at, fresh
 
 
 def quotes(symbols):
@@ -553,7 +620,10 @@ def closing_ticks(prices, ticks, previous, fetched_at, now):
     day = now.date().isoformat()
     result = {}
     for symbol, bars in prices.items():
-        close = now.replace(hour=16 if symbol.startswith("hk") else 15, minute=0, second=0, microsecond=0)
+        hk = symbol.startswith("hk")
+        if hk and hk_session(day) != day:
+            continue
+        close = now.replace(hour=(12 if day in HK_HALF else 16) if hk else 15, minute=0, second=0, microsecond=0)
         if now < close:
             continue
         tick = ticks.get(symbol)
@@ -806,16 +876,17 @@ def publish():
     )
     all_symbols = list(BASKET) + stock_symbols
     fetched_at = datetime.now(TZ)
-    # One request per stream. Only the research cohort needs the full NAV window.
+    last = min(f["latest"] for f in funds)
+    # Retry another provider only on missing or overdue bars.
     research_volumes = {}
     depth = max(160, max(len(f["series"]) for f in funds) + 30)
     with ThreadPoolExecutor(max_workers=3) as pool:
-        streams = pool.map(lambda sym: history(sym, limit=depth, volumes=research_volumes), all_symbols)
+        streams = pool.map(lambda sym: history(sym, limit=depth, volumes=research_volumes,
+                           expected=hk_session(last) if sym.startswith("hk") else last), all_symbols)
         research_prices = dict(zip(all_symbols, streams))
     prices, volumes = recent_bars(research_prices), recent_bars(research_volumes)
 
     # Repeated intraday refreshes reuse the reference from the same official NAV report.
-    last = min(f["latest"] for f in funds)
     if "benchmarkNavs" in report:
         with ThreadPoolExecutor(max_workers=2) as pool:
             indexes = dict(zip(INDEXES, pool.map(benchmark_history, INDEXES)))
@@ -838,10 +909,21 @@ def publish():
     if delay:
         print(f"按实际到达时间预热，等待 {delay:.0f} 秒再取价", flush=True)
         time.sleep(delay)
-    ticks, now, attempts = sample_quotes(all_symbols, models)
+    # Monitor raw HK timestamps separately: the tail filter deliberately removes holiday closes.
+    raw_hk = {}
+    def capture(symbols):
+        batch, limited = quote_batch(symbols)
+        raw_hk.update({s:t for s,t in batch.items() if s.startswith('hk')})
+        return batch, limited
+
+    primary, now, attempts = sample_quotes(all_symbols, models, fetch=capture)
+    closes = {s: prices[s].get(last, 0) for s in BASKET}
+    ticks, now, backup = quote_backup(primary, models, now, closes=closes)
     day = now.date().isoformat()
     session = window(now)
-    raw_days = {sym: tick[0].date().isoformat() for sym,tick in ticks.items() if tick[0] <= now}
+    raw_days = {sym: tick[0].date().isoformat() for sym,tick in primary.items() if tick[0] <= now}
+    if hk_session(day) != day or day in HK_HALF and now.hour >= 12:
+        raw_days.update({s:t[0].date().isoformat() for s,t in raw_hk.items() if t[0]<=now})
     quote_days = {sym: raw_days.get(sym) for sym in BASKET}
     if session == "已收盘":
         ticks = closing_ticks(prices, ticks, opendate[opendate.index(day) - 1], fetched_at, now)
@@ -915,6 +997,7 @@ def publish():
         base=report["generated"],
         session=session,
         attempts=attempts,
+        quoteProvider='东财' if backup else '腾讯',
         day=day,
         funds=result,
     )
@@ -947,15 +1030,17 @@ def publish():
         checked = set()
         if session != '尾盘' and (data.get('basis') is None or data.get('margin') is None):
             details = {}
-            spot = history('sh000300').get(last)
+            spot = history('sh000300', expected=last).get(last)
             margin, basis = external(last, spot, details)
             checked.add('margin')
             if spot:
                 checked.add('basis')
             if margin is not None:
-                data['margin'] = margin
+                data.update(margin=margin, marginSource=details.get('marginSource'))
+            elif details.get('marginConflict'):
+                data.pop('margin', None)
             if basis is not None:
-                data.update(details, basis=basis)
+                data.update({k:v for k,v in details.items() if not k.startswith(('margin','pending'))}, basis=basis)
                 prior = max((d for d in stored if d < last and stored[d].get('contract')), default=None)
                 data['roll'] = bool(prior and stored[prior]['contract'] != details['contract'])
             stored[last] = data
@@ -964,35 +1049,48 @@ def publish():
         if session != '尾盘':
             for label, key in [('沪深融资','margin'),('中金所 IF','basis')]:
                 if key not in checked:
-                    observations[label] = (last if key in data else None, '已缓存' if key in data else '缺现货')
-                elif (margin if key == 'margin' else basis) is not None:
+                    observations[label] = (last if key in data else None, '已缓存' if key in data else '缺现货',
+                                           dict(period=last, via=data.get('marginSource') if key=='margin' else None))
+                elif key == 'margin':
+                    observations[label] = margin_observation(last, now, opendate, margin, details)
+                elif basis is not None:
                     observations[label] = (last, '成功')
-                elif key == 'margin' and day == last and details.get('pendingMargin'):
-                    observations[label] = (None, '待披露')
                 else:
-                    observations[label] = (None, '失败')
+                    observations[label] = (None, '失败', dict(period=last))
         report['derivatives'] = dict(data, day=last)
         if report.get('breadth'):
             report['breadth'].update(data)
-        observations.update(market_observations(FEED_DATES, last))
-        quote_day = day if session in ('盘中','尾盘','午休','已收盘') and day in opendate else last
-        observations.update(market_observations({'腾讯即时 ETF':quote_days}, quote_day))
+        owners = {}
+        for code, qs in quarters_map.items():
+            for q in qs:
+                for sym,_ in q["holdings"]:
+                    owners.setdefault(sym, set()).add(code)
+            for sym in FACTORS.get(code, BASKET):
+                owners.setdefault(sym, set()).add(code)
+        observations.update(market_observations(FEED_DATES, last, owners=owners,
+                             recovered={s for s,bars in prices.items() if bars and max(bars) >= (hk_session(last) if s.startswith('hk') else last)}))
+        quote_day = max(d for d in opendate if d < day or d == day and session != '盘前')
+        hk_day = day if now.hour*60+now.minute >= 570 else (now.date()-timedelta(days=1)).isoformat()
+        slot = '收盘' if quote_day != day or session == '已收盘' else ('上午' if now.hour < 13 else '尾盘' if session == '尾盘' else '下午')
+        meta = dict(owners=owners, hk_day=hk_day, slot=slot, recovered=backup or ())
+        observations.update(market_observations({'腾讯即时 ETF':quote_days}, quote_day, **meta))
         for prefix, label in [(False,'腾讯即时 A 股'),(True,'腾讯即时港股')]:
-            group = {sym: raw_days.get(sym)
-                     for sym in stock_symbols if sym.startswith('hk') == prefix}
-            if group:
-                observations.update(market_observations({label:group}, quote_day))
+            group = {sym:raw_days.get(sym) for sym in stock_symbols if sym.startswith('hk') == prefix}
+            observations.update(market_observations({label:group}, quote_day, **meta))
+        if backup is not None:
+            observations['东财即时备用'] = (day if backup else None, '成功' if backup else '未改善',
+                                          dict(period=quote_day+slot))
         fallback = set(report.get('cachedNavs', []))
         due = opendate[opendate.index(day)-1] if day in opendate and now.hour < 23 else max(d for d in opendate if d <= day)
         for fund in funds:
             code = fund['code']
-            observations['天天基金 ' + code] = (fund['latest'], '失败' if code in fallback or fund['latest'] < due else '成功')
+            observations['天天基金 ' + code] = (fund['latest'], '失败' if code in fallback or fund['latest'] < due else '成功', dict(period=due))
             quarter = next(iter(quarters_map[code]), {}).get('periodEnd')
             fresh = quarter and (date.fromisoformat(day) - date.fromisoformat(quarter)).days <= 130
-            observations['季度持仓 ' + code] = (quarter, '成功' if fresh else '失败')
+            observations['季度持仓 ' + code] = (quarter, '成功' if fresh else '失败', dict(period=due))
         if session in ('盘中', '尾盘'):
             count = sum(r.get('signal') == '估算有效' for r in result)
-            observations['盘中估算齐全'] = (day if count == 5 else None, '成功' if count == 5 else '失败')
+            observations['盘中估算齐全'] = (day if count == 5 else None, '成功' if count == 5 else '失败', dict(period=day+slot))
         report['sources'] = update(directory / 'fund-quant-health.json' if directory else None, observations, day)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         print('::warning::数据监控异常', type(exc).__name__)

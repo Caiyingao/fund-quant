@@ -56,7 +56,7 @@ const latest = computed(() => props.review?.daily?.[0])
     </template>
 
     <p v-for="s in review?.sources?.filter(x => x.alert)" :key="s.name" class="r-disclaimer">
-      {{ s.name }} 连续异常 {{ s.failures }} 次 · {{ s.status }}
+      {{ s.name }} 连续 {{ s.failures }} 个更新周期异常 · {{ s.status }}
     </p>
     <p v-for="s in browserHealth.filter(x => x.alert)" :key="s.name" class="r-disclaimer">
       本机 {{ s.name }} 连续失败 {{ s.failures }} 次
@@ -65,7 +65,18 @@ const latest = computed(() => props.review?.daily?.[0])
     <details v-if="review && (review.sources?.length || browserHealth.length)" class="r-fold">
       <summary class="r-fold-sum">数据源状态与期指换月</summary>
       <div class="r-fold-body">
-        <p v-for="s in review?.sources" :key="s.name" class="r-note">{{ s.name }} · {{ s.status }} · 数据日期 {{ s.latest ?? '—' }} · 最近成功 {{ s.success ?? '—' }} · 连续异常 {{ s.failures }} 次</p>
+        <div v-for="s in review?.sources" :key="s.name" class="r-box feed-state">
+          <b>{{ s.name }}</b> · <span :class="{ down: s.alert }">{{ s.status }}</span>
+          <span v-if="s.total"> · 覆盖 {{ s.covered }}/{{ s.total }}</span>
+          <p class="r-note">数据截至 {{ s.latest ?? '未知' }}<template v-if="s.via"> · {{ s.via }}</template>
+            <template v-if="s.status === '待披露' && s.due"> · {{ s.due }} 09:30 起检查延迟</template>
+            <template v-if="s.failures"> · {{ s.failures }} 个异常周期</template>
+          </p>
+          <p v-if="s.success" class="r-note">最近成功检查 {{ s.success }}</p>
+          <p v-if="s.missing?.length" class="r-note">缺失或滞后 {{ s.missing.join('、') }}</p>
+          <p v-if="s.recovered?.length" class="r-note">备用源已覆盖 {{ s.recovered.join('、') }}</p>
+          <p v-if="s.affected?.length" class="r-note">涉及 {{ s.affected.map(code => shortNames[code] ?? code).join('、') }}，以单基估算状态为准</p>
+        </div>
         <p v-for="(end, name) in review.score?.sourceDates" :key="name" class="r-note">离线 {{ name }} · 最近样本 {{ end ?? '—' }}</p>
         <template v-if="review.derivatives">
           <p class="r-note">{{ review.derivatives.day }} · 沪深融资余额 {{ review.derivatives.margin ?? '—' }} 亿元</p>
@@ -173,4 +184,5 @@ const latest = computed(() => props.review?.daily?.[0])
 .warn-text {
   color: var(--warn);
 }
+.feed-state { overflow-wrap: anywhere; font-size: 13px; margin-block: 8px; }
 </style>

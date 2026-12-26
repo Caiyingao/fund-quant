@@ -159,7 +159,11 @@ with TemporaryDirectory() as folder:
     for _ in range(3):
         with redirect_stdout(io.StringIO()):
             status = update(cache, {'fixture':(None,'失败')},day)
-    assert status[0]['alert']
+    assert not status[0]['alert'] and status[0]['failures']==1
+    for period in ('2026-12-25','2026-12-28'):
+        with redirect_stdout(io.StringIO()):
+            status = update(cache, {'fixture':(None,'失败')},period)
+    assert status[0]['alert'] and status[0]['failures']==3
     assert update(cache, {'fixture':(day,'成功')},day)[0]['failures'] == 0
 
     from source_health import market_observations
@@ -171,3 +175,61 @@ with TemporaryDirectory() as folder:
     cached = update(cache, {'fixture':(day,'已缓存')},day)[0]
     assert cached['failures'] == 1 and cached['success'] == day
 print('Verified partial feed failures, unrequested fallbacks, historical pages and cache isolation')
+
+from source_health import hk_session, margin_observation
+from intraday import quote_backup, east_quotes
+from challenges import margin_balance
+import requests
+
+assert hk_session('2026-12-26') == '2026-12-24'
+assert hk_session('2027-02-09') == '2027-02-05'
+assert hk_session('2026-12-28') == '2026-12-28'
+owners = {'hk00700':['016874']}
+mix={'hk00700':day, 'sh515880':'2026-12-25'}
+assert market_observations({'q':mix},'2026-12-25',owners=owners)['q'][1]=='成功'
+hk={'q':{'hk00700':day}}
+assert market_observations(hk,day,owners=owners)['q'][1]=='半日市'
+assert market_observations(hk,'2026-12-25',owners=owners)['q'][1]=='休市'
+bad=market_observations(hk,'2026-12-28',owners=owners)['q']
+assert bad[1]=='覆盖不足' and bad[2]['affected']==['016874']
+assert market_observations({'q':{'hk00700':None}},'2026-12-25',owners=owners)['q'][1]=='失败'
+assert 'hk00700' in closing_ticks({'hk00700':{previous:1,day:1.02}}, {}, previous,now,now)
+assert not closing_ticks({'hk00700':{day:1,'2026-12-25':1.02}}, {},day,after.replace(day=25),after.replace(day=25))
+pending = {'pendingMargin':True,'marginLatest':day}
+for t,state in [('2026-12-26T22:00','待披露'),('2026-12-28T09:29','待披露'),('2026-12-28T09:30','失败')]:
+    assert margin_observation('2026-12-25',datetime.fromisoformat(t),opendate,None,pending)[1]==state
+assert margin_observation('2026-12-25',now,opendate,None,{})[1]=='失败'
+
+with patch('challenges.margin_json') as feed, patch('challenges.exchange_balance') as official:
+    official.side_effect=lambda m,d: {'001':10307.24,'007':11466.02203595}[m]
+    feed.side_effect=requests.Timeout()
+    detail={}
+    assert margin_balance(day,detail)==21773.3 and detail['marginSource']=='沪深交易所'
+    feed.side_effect=None
+    feed.return_value={'result':{'data':[dict(DIM_DATE=day,SCDM='001',RZYE=1030724887412),
+                                         dict(DIM_DATE=day,SCDM='007',RZYE=1146602203595)]}}
+    assert margin_balance(day,detail)==21773.3 and not detail.get('marginConflict')
+    official.side_effect=lambda m,d: 1
+    assert margin_balance(day,detail) is None and detail['marginConflict']
+    official.side_effect=lambda m,d: None
+    assert margin_balance(day,{})==21773.3
+with patch('intraday.requests.get') as request:
+    request.return_value.json.return_value={'data':{'diff':[dict(f13=1,f12='515880',f124=int(early.timestamp()),f2=1,f18=1,f3=0)]}}
+    assert east_quotes(['sh515880'])['sh515880']==(early,0,1)
+assert quote_backup({},test_models,early,lambda _:valid_batch,lambda:early)[0]==valid_batch
+assert quote_backup({'A':fresh_tick},test_models,early,lambda _:{'B':fresh_tick},lambda:early)[0]=={'A':fresh_tick}
+assert not quote_backup({},test_models,early,lambda _:valid_batch,lambda:early,{'A':2,'B':2})[0]
+assert not quote_backup({},test_models,early,lambda _:{'A':prior_tick},lambda:early)[0]
+print('Verified exchange calendars, due periods, source conflicts, complete-batch fallback and timestamp isolation')
+from intraday import history
+def old_bars(symbol, client, limit, vol):
+    vol[symbol]={previous:1}
+    return {previous:100}
+def new_bars(symbol, client, limit, vol):
+    vol[symbol]={day:2}
+    return {day:101}
+with patch('intraday._history_qq_proxy',old_bars), patch('intraday._history_tencent',new_bars):
+    vol={}
+    assert history('sh515880',volumes=vol,expected=day)=={day:101} and vol['sh515880']=={day:2}
+    assert history('hk00700',volumes=vol,expected=previous)=={previous:100}
+print('Verified delayed daily bars retry with same-source volume')
